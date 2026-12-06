@@ -15,10 +15,12 @@ Answers use the existing app/core/llm.py client with the retrieved context.
 When the LLM is off or unreachable, the answer is built from the retrieved
 chunks instead and says so honestly (provenance "template").
 
-Screenshot honesty: the chat model is text-only (sensenova-6.8-flash-lite),
-so an uploaded screenshot is NEVER claimed to be read. The UI sends only a
-flag; the answer says plainly that screenshot reading needs a vision model
-and answers from the user's typed description instead.
+Screenshot honesty: an uploaded screenshot is read with SenseNova
+vision FIRST (POST /assistant/chat-image); if vision fails for any
+reason the endpoint falls back to local Tesseract OCR automatically,
+and the response says which method read it — plus vision_error, the
+short reason vision failed. When no text can be read at all, the
+answer says plainly that the image itself cannot be seen.
 """
 import ast
 import logging

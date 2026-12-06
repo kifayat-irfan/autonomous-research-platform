@@ -304,6 +304,7 @@ with st.popover("💬 Ask the assistant"):
                              "prov": _ans.get("provenance"),
                              "sources": _ans.get("sources") or [],
                              "method": _ans.get("screenshot_method"),
+                             "vision_error": _ans.get("vision_error"),
                              "shot_text": _ans.get("screenshot_text")})
             st.session_state["assistant_history"] = _hist[:5]
         else:
@@ -316,8 +317,12 @@ with st.popover("💬 Ask the assistant"):
                 st.caption("📷 Screenshot read via: SenseNova vision")
             elif _method == "ocr":
                 st.caption("📷 Screenshot read via: OCR (Tesseract — on this PC)")
+                if _h.get("vision_error"):
+                    st.caption(f"Vision failed: {_h['vision_error']} — fell back to OCR")
             elif _method == "none":
                 st.caption("📷 Screenshot could not be read — paste the visible text")
+                if _h.get("vision_error"):
+                    st.caption(f"Vision failed: {_h['vision_error']}")
             if _h.get("shot_text"):
                 with st.expander("📝 What the screenshot showed"):
                     st.code(_h["shot_text"])

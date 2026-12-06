@@ -101,8 +101,12 @@ def _extract_text(data) -> str:
     """Pull the assistant text out of a chat-completions payload.
 
     Defensive: providers sometimes return a message without 'content'
-    (reasoning-only / empty message). Never raise KeyError/IndexError —
-    return "" so the caller can retry or fall back.
+    (reasoning-only / empty message), and some return vision replies as a
+    LIST of content parts ([{"type": "text", "text": "..."}]) instead of
+    a plain string — the list form used to be read as "" and every vision
+    call failed with "empty text" even when the model had answered.
+    Never raise KeyError/IndexError — return "" so the caller can retry
+    or fall back.
     """
     try:
         choices = data.get("choices") or []
@@ -110,7 +114,17 @@ def _extract_text(data) -> str:
         text = message.get("content") or ""
     except (AttributeError, IndexError, TypeError):
         return ""
-    return text.strip() if isinstance(text, str) else ""
+    if isinstance(text, str):
+        return text.strip()
+    if isinstance(text, list):
+        parts = []
+        for part in text:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+        return " ".join(p.strip() for p in parts if p.strip()).strip()
+    return ""
 
 
 def _chat(messages, max_tokens: int | None = None,
@@ -146,8 +160,18 @@ def _chat(messages, max_tokens: int | None = None,
                       "max_tokens": max_tokens or cfg["max_tokens"]},
                 timeout=cfg["timeout"])
         except Exception as exc:
-            _record_error(f"LLM request failed: {exc}")
-            raise LLMError(f"LLM request failed: {exc}") from exc
+            # Front-load the useful bit: a bare requests exception buries
+            # "timed out" at the end of a long pool/URL string, so the
+            # user-visible reason would read as a wall of connection
+            # internals. Classify timeouts into one short sentence.
+            msg = str(exc)
+            if "timed out" in msg.lower() or "timeout" in msg.lower():
+                short = (f"LLM request timed out after "
+                         f"{cfg['timeout']:.0f}s")
+            else:
+                short = f"LLM request failed: {msg[:200]}"
+            _record_error(short)
+            raise LLMError(short) from exc
 
         if resp.status_code != 200:
             _record_error(f"LLM HTTP {resp.status_code}: "

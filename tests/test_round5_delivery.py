@@ -777,3 +777,159 @@ def test_chat_image_rejects_non_image():
                files={"file": ("notes.txt", b"hello", "text/plain")},
                data={"question": "what?"})
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# 9. Vision failure reason surfaces (Round 5g) — the user saw "read via
+#    OCR" with no reason WHY vision failed. The response now carries
+#    vision_error and the UI shows it under the method caption.
+# ---------------------------------------------------------------------------
+
+def test_extract_text_joins_list_content():
+    """Some OpenAI-compatible providers return vision replies as a LIST
+    of content parts — that used to read as '' and fail every vision
+    call with 'empty text' even when the model had answered."""
+    from app.core import llm as llm_mod
+    data = {"choices": [{"message": {"content": [
+        {"type": "text", "text": "Backend "},
+        {"type": "text", "text": "unreachable"},
+    ]}}]}
+    assert llm_mod._extract_text(data) == "Backend unreachable"
+    assert llm_mod._extract_text(
+        {"choices": [{"message": {"content": "plain string"}}]}) == \
+        "plain string"
+    assert llm_mod._extract_text({"choices": [{"message": {}}]}) == ""
+
+
+def test_chat_timeout_message_is_short(monkeypatch):
+    """A timeout must read as one short sentence, not a connection-pool
+    traceback with the useful bit buried at the end."""
+    import requests
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+
+    def boom(*a, **k):
+        raise requests.exceptions.ConnectTimeout(
+            "HTTPSConnectionPool(host='token.sensenova.ai', port=443): "
+            "Max retries exceeded (Caused by ConnectTimeoutError(... "
+            "'Connection to token.sensenova.ai timed out.'))")
+
+    monkeypatch.setattr("requests.post", boom)
+    with pytest.raises(llm_mod.LLMError) as excinfo:
+        llm_mod.complete("hello")
+    assert "timed out after 90s" in str(excinfo.value)
+    assert "HTTPSConnectionPool" not in str(excinfo.value)
+
+
+def _chat_image_with_vision_error(monkeypatch, vision_exc):
+    """POST /assistant/chat-image with vision raising vision_exc and OCR
+    returning text. Returns the response JSON."""
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda *a, **k: (_ for _ in ()).throw(vision_exc))
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: ("Backend unreachable", None))
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Restart the backend.")
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_chat_image_vision_400_reason_surfaces(monkeypatch):
+    """Vision HTTP 400 -> OCR, and the reason names the 400."""
+    from app.core import llm as llm_mod
+    d = _chat_image_with_vision_error(
+        monkeypatch,
+        llm_mod.LLMError('LLM HTTP 400: {"error": "images unsupported"}'))
+    assert d["screenshot_method"] == "ocr"
+    assert d["vision_error"] is not None
+    assert "400" in d["vision_error"]
+    assert "images unsupported" in d["vision_error"]
+
+
+def test_chat_image_vision_timeout_reason_surfaces(monkeypatch):
+    from app.core import llm as llm_mod
+    d = _chat_image_with_vision_error(
+        monkeypatch, llm_mod.LLMError("LLM request timed out after 90s"))
+    assert d["screenshot_method"] == "ocr"
+    assert d["vision_error"] is not None
+    assert "timed out" in d["vision_error"]
+
+
+def test_chat_image_both_fail_reason_surfaces(monkeypatch):
+    """Vision fails AND OCR finds nothing -> method 'none', reason kept."""
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            llm_mod.LLMError("LLM HTTP 400: bad request")))
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: (None, "No text found in this screenshot"))
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Paste the error text.")
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    d = r.json()
+    assert d["screenshot_method"] == "none"
+    assert d["vision_error"] is not None
+    assert "400" in d["vision_error"]
+
+
+def test_chat_image_no_key_vision_error(monkeypatch):
+    """Without a key, vision is skipped — and the reason says so."""
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: ("Backend unreachable", None))
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    d = r.json()
+    assert d["screenshot_method"] == "ocr"
+    assert d["vision_error"] is not None
+    assert "not configured" in d["vision_error"]
+
+
+def test_chat_image_vision_success_vision_error_none(monkeypatch):
+    """Vision worked -> vision_error is None (nothing to explain)."""
+    from app.core import llm as llm_mod
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda prompt, image_bytes, **k:
+                        "Backend unreachable — the backend is not running.")
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Restart the backend with uvicorn.")
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(
+                   ["Backend unreachable"]), "image/png")},
+               data={"question": "what is wrong?"})
+    d = r.json()
+    assert d["screenshot_method"] == "sensenova-vision"
+    assert d["vision_error"] is None
+
+
+def test_short_reason_never_leaks_secrets():
+    """Reason sanitiser collapses whitespace and truncates — and the
+    only inputs are status/error text, never the API key."""
+    from app.api.assistant_routes import _short_reason
+    assert _short_reason(Exception("line1\n  line2\tline3")) == \
+        "line1 line2 line3"
+    long = "x" * 500
+    assert _short_reason(Exception(long)).endswith(" …")
+    assert len(_short_reason(Exception(long))) <= 242
