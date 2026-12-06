@@ -25,6 +25,7 @@ import { apiPost } from '../lib/api'
 import { useApp } from '../lib/store'
 import type { TabId } from '../lib/types'
 import { Alert, Button, Input, Select } from './ui'
+import NextStepGuide from './NextStepGuide'
 
 const NAV: { id: TabId; label: string; icon: typeof Home }[] = [
   { id: 'home', label: 'Home', icon: Home },
@@ -305,6 +306,10 @@ export default function Layout({ children }: { children: ReactNode }) {
               ))}
             </div>
           )}
+          {/* Guided next step — top of every page, visible without scrolling. */}
+          <div className="mb-4">
+            <NextStepGuide />
+          </div>
           {children}
         </main>
       </div>
