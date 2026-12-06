@@ -798,6 +798,11 @@ with tab4:
                 elif t["status"] == "failed":
                     if st.button("🔁 Retry", key=f"rt_{t['task_id']}"):
                         api_post_rerun(f"/supervisor/tasks/{t['task_id']}/retry")
+                    st.caption("Tip: if one step failed on bad input, "
+                               "re-attempt that step from its tab "
+                               "(Protocols / Analysis / Writing) instead — "
+                               "Retry restarts the whole pipeline from "
+                               "discovery.")
                 elif t["status"] == "verified":
                     gaps = api_get("/gaps", params={"task_id": t["task_id"]}) or []
                     if not gaps:
@@ -1084,7 +1089,7 @@ with tab6:
         st.subheader("🔗 Advance pipeline (task-linked)")
         st.caption("Moves the active task forward. Runs here are linked to the task.")
         tasks_p = [t for t in (api_get("/supervisor/tasks") or [])
-                   if t["status"] == "needs_protocol_approval"]
+                   if t["status"] in ("needs_protocol_approval", "failed")]
         if tasks_p:
             topts = {f"{t['query'][:50]}… (`{t['task_id'][:8]}`)": t["task_id"]
                      for t in tasks_p}
@@ -1228,10 +1233,22 @@ with tab8:
         if atype == "full_suite":
             st.caption("Descriptives + correlations + regression in one run. "
                        "Outcome auto-detected (override below if needed).")
-            oc = _col_input("Outcome column (optional — auto-detect)",
-                            key=f"{key_prefix}_o")
-            if oc:
-                cfg["outcome"] = oc
+            # True auto-detect default: a plain selectbox pre-selects the
+            # first column (e.g. respondent_id), which then silently
+            # submitted an ID column as the outcome. "(auto-detect)" sends
+            # no outcome so the backend picks it by name hints.
+            if cols:
+                oc = st.selectbox(
+                    "Outcome column (optional — auto-detect)",
+                    ["(auto-detect)"] + cols, key=f"{key_prefix}_o")
+                if oc != "(auto-detect)":
+                    cfg["outcome"] = oc
+            else:
+                oc = st.text_input(
+                    "Outcome column (optional — auto-detect)",
+                    key=f"{key_prefix}_o")
+                if oc.strip():
+                    cfg["outcome"] = oc.strip()
         elif atype == "ttest":
             cfg["group_col"] = _col_input("Group column (2 groups)",
                                           key=f"{key_prefix}_g")
@@ -1316,7 +1333,8 @@ with tab8:
         st.subheader("🔗 Advance pipeline (task-linked)")
         st.caption("Moves the active task forward. Runs here are linked to the task.")
         tasks_a = [t for t in (api_get("/supervisor/tasks") or [])
-                   if t["status"] in ("needs_protocol_approval", "verified")]
+                   if t["status"] in ("needs_protocol_approval", "verified",
+                                      "failed")]
         if tasks_a:
             topts = {f"{t['query'][:50]}… (`{t['task_id'][:8]}`)": t["task_id"]
                      for t in tasks_a}
@@ -1451,7 +1469,7 @@ with tab9:
         st.caption("Moves the active task forward. Runs here are linked to the task.")
         tasks_w = [t for t in (api_get("/supervisor/tasks") or [])
                    if t["status"] in ("needs_analysis_approval",
-                                      "needs_manuscript_approval")]
+                                      "needs_manuscript_approval", "failed")]
         if tasks_w:
             topts = {f"{t['query'][:50]}… `{t['task_id'][:8]}` [{t['status']}]": t
                      for t in tasks_w}
@@ -1461,8 +1479,18 @@ with tab9:
                 if st.button("✍️ Advance to writing (Agent 6)"):
                     api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
                                    json={})
-            else:
+            elif t["status"] == "needs_manuscript_approval":
                 if st.button("🛡️ Final audit (Agent 7)"):
+                    api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
+            else:  # failed — re-attempt the step that failed; the other
+                # button reports its missing prerequisite instead of running.
+                st.caption("Task failed — re-attempt the step that failed.")
+                if st.button("✍️ Advance to writing (Agent 6)",
+                             key="adv_wr_retry_w"):
+                    api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
+                                   json={})
+                if st.button("🛡️ Final audit (Agent 7)",
+                             key="adv_wr_retry_fa"):
                     api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
 
 # ---------------------------------------------------------------------------

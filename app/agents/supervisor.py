@@ -306,7 +306,10 @@ class Supervisor:
     def advance_to_audit(self, task_id: str) -> Task:
         """Run Agent 7 audit on approved protocols. HIGH severity -> blocked."""
         task = self._get(task_id)
-        if task.status != "needs_protocol_approval":
+        # "failed" is allowed: an audit failure doesn't consume the approved
+        # protocols — they are re-checked below, so re-attempting just runs
+        # a fresh audit instead of forcing a full pipeline restart.
+        if task.status not in ("needs_protocol_approval", "failed"):
             raise ValueError(
                 f"Task {task_id} is not awaiting protocol decisions "
                 f"(status={task.status!r}).")
@@ -336,7 +339,12 @@ class Supervisor:
                             config: dict) -> Task:
         """Run Agent 5 on an uploaded dataset for approved protocol(s)."""
         task = self._get(task_id)
-        if task.status not in ("needs_protocol_approval", "verified"):
+        # "failed" is allowed: a failure inside the analysis step itself
+        # (e.g. bad input such as a non-numeric outcome column) doesn't
+        # consume the approved protocol — it is re-checked below, and a
+        # fresh attempt creates a new run. No full restart needed.
+        if task.status not in ("needs_protocol_approval", "verified",
+                               "failed"):
             raise ValueError(
                 f"Task {task_id} is not ready for analysis "
                 f"(status={task.status!r}).")
@@ -378,7 +386,9 @@ class Supervisor:
                            sections: List[str] | None = None) -> Task:
         """Draft a manuscript (Agent 6) from approved analysis + materials."""
         task = self._get(task_id)
-        if task.status != "needs_analysis_approval":
+        # "failed" is allowed: approved analysis runs still exist and are
+        # re-checked below; re-attempting just drafts a fresh manuscript.
+        if task.status not in ("needs_analysis_approval", "failed"):
             raise ValueError(
                 f"Task {task_id} is not awaiting analysis decisions "
                 f"(status={task.status!r}).")
@@ -425,7 +435,9 @@ class Supervisor:
     def advance_to_final_audit(self, task_id: str) -> Task:
         """Final Agent 7 audit over approved manuscript(s)."""
         task = self._get(task_id)
-        if task.status != "needs_manuscript_approval":
+        # "failed" is allowed: approved manuscripts still exist and are
+        # re-checked below; re-attempting just runs a fresh final audit.
+        if task.status not in ("needs_manuscript_approval", "failed"):
             raise ValueError(
                 f"Task {task_id} is not awaiting manuscript decisions "
                 f"(status={task.status!r}).")
