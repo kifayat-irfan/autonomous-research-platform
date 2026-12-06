@@ -173,17 +173,57 @@ def _sec_methods(m: Dict, style_hint: str) -> str:
     ).strip()
 
 
+def _regression_lines(r: Dict) -> List[str]:
+    """Render OLS coefficient rows + R² from a regression results dict."""
+    parts = []
+    for row in r.get("coefficients", []):
+        parts.append(
+            f"- {row['term']}: b = {row['estimate']}, SE = {row['se']}, "
+            f"p = {row['p']:.3g}{' *' if row.get('significant_05') else ''}")
+    if r.get("r_squared") is not None:
+        parts.append(f"R² = {r.get('r_squared')}.")
+    return parts
+
+
+def _correlation_lines(corr: Dict, limit: int = 5) -> List[str]:
+    """Render the strongest pairwise correlations (by |r|)."""
+    pairs = [(k, v) for k, v in (corr or {}).items()
+             if not k.startswith("_") and isinstance(v, dict)]
+    pairs.sort(key=lambda kv: abs(kv[1].get("r", 0)), reverse=True)
+    parts = []
+    for k, v in pairs[:limit]:
+        parts.append(f"- {k}: r = {v['r']}, p = {v['p']:.3g} (n={v['n']}).")
+    return parts
+
+
 def _sec_results(m: Dict, style_hint: str) -> str:
     parts = []
     for run in m["analyses"]:
         r = run.results_dict
-        parts.append(f"**Analysis ({run.analysis_type}, n={r.get('n', '?')}).**")
+        # Full-suite results carry n in the nested regression/descriptive
+        # dicts, not at the top level.
+        n = r.get("n")
+        if n is None and run.analysis_type == "full_suite":
+            n = ((r.get("regression") or {}).get("n")
+                 or (r.get("descriptive") or {}).get("n") or "?")
+        parts.append(f"**Analysis ({run.analysis_type}, n={n}).**")
         if run.analysis_type == "regression":
-            for row in r.get("coefficients", []):
-                parts.append(
-                    f"- {row['term']}: b = {row['estimate']}, SE = {row['se']}, "
-                    f"p = {row['p']:.3g}{' *' if row['significant_05'] else ''}")
-            parts.append(f"R² = {r.get('r_squared')}.")
+            parts.extend(_regression_lines(r))
+        elif run.analysis_type == "full_suite":
+            # One-click suite: descriptives + correlations + OLS regression.
+            # The numbers live in the nested dicts — previously this branch
+            # was missing entirely, so the Results section showed no numbers
+            # at all for the recommended analysis type.
+            reg = r.get("regression") or {}
+            parts.append(f"Outcome: {r.get('outcome')} "
+                         f"(predictors: {', '.join(r.get('predictors', []))}).")
+            parts.extend(_regression_lines(reg))
+            parts.extend(_correlation_lines(r.get("correlations") or {}))
+        elif run.analysis_type == "anova":
+            parts.append(
+                f"- Groups {r.get('groups')}: means {r.get('means')}, "
+                f"F = {r.get('F')}, p = {r.get('p'):.3g}, "
+                f"eta² = {r.get('eta_squared')}.")
         elif run.analysis_type == "ttest":
             parts.append(
                 f"- Groups {r.get('groups')}: means {r.get('means')}, "
@@ -193,10 +233,7 @@ def _sec_results(m: Dict, style_hint: str) -> str:
             parts.append(f"- χ² = {r.get('chi2'):.3f}, p = {r.get('p'):.3g}, "
                          f"Cramér's V = {r.get('cramers_v')}.")
         elif run.analysis_type == "correlation":
-            for k, v in r.items():
-                if k.startswith("_"):
-                    continue
-                parts.append(f"- {k}: r = {v['r']}, p = {v['p']:.3g} (n={v['n']}).")
+            parts.extend(_correlation_lines(r, limit=10))
         elif run.analysis_type == "descriptive":
             parts.append("Descriptive statistics computed (see analysis run).")
         parts.append(f"Source: analysis run `{run.id[:8]}` "
@@ -274,8 +311,12 @@ def _materials_brief(m: Dict) -> str:
     for run in (m.get("analyses") or [])[:3]:
         try:
             r = run.results_dict or {}
+            n = r.get("n")
+            if n is None and run.analysis_type == "full_suite":
+                n = ((r.get("regression") or {}).get("n")
+                     or (r.get("descriptive") or {}).get("n") or "?")
             lines.append(
-                f"Analysis ({run.analysis_type}, n={r.get('n', '?')}): "
+                f"Analysis ({run.analysis_type}, n={n}): "
                 f"{str(r)[:500]}")
         except Exception:
             pass

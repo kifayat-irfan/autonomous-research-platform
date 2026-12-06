@@ -62,6 +62,22 @@ _METHOD_FAMILIES = {
 
 _THEORY_WORDS = {"theory", "theories", "theoretical", "framework", "model",
                  "hypothesis-driven", "paradigm"}
+
+# Words that describe academic discourse, not a research theme. As a
+# "thin coverage" theme they produce junk gaps ("Thin empirical coverage
+# of 'theoretical'", "... of 'laws'") — observed live 2026-11-15, where the
+# researcher had to reject 4 of 5 gaps. These can never be a theme.
+_THEME_DENYLIST = {
+    "theoretical", "theory", "theories", "framework", "frameworks",
+    "model", "models", "paradigm", "paradigms", "hypothesis", "hypotheses",
+    "concept", "concepts", "construct", "constructs", "variable", "variables",
+    "law", "laws", "reflect", "reflects", "reflected", "reflection",
+    "empirical", "literature", "review", "reviews", "introduction",
+    "discussion", "conclusion", "methods", "methodology", "approach",
+    "approaches", "analysis", "analyses", "significant", "significance",
+    "effect", "effects", "association", "associations", "relationship",
+    "relationships", "correlation", "correlations", "evidence", "data",
+}
 _MECHANISM_WORDS = re.compile(
     r"\b(mediat\w*|moderat\w*|mechanism\w*|pathway\w*|explains?\b|drives?\b|"
     r"because\b|through which|via which)\b", re.IGNORECASE)
@@ -145,6 +161,8 @@ def analyze_evidence_matrix_for_gaps(project_id: str, db: Session,
     theme_docs: Dict[str, List[Evidence]] = {}
     for ev in evidence:
         for kw in _keywords(f"{ev.claim_text} {ev.objective}", top_n=6):
+            if kw in _THEME_DENYLIST:
+                continue  # meta/academic-discourse word, never a theme
             theme_docs.setdefault(kw, []).append(ev)
     for theme, evs in sorted(theme_docs.items(),
                              key=lambda kv: len(kv[1]))[:max_gaps * 2]:

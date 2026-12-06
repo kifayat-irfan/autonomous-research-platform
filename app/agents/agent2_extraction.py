@@ -120,10 +120,89 @@ def _query_passages(paper_id: str, query_text: str, n_results: int) -> List[Dict
 # 3. Structured evidence extraction (heuristic, fully anchored)
 # ---------------------------------------------------------------------------
 
+def _split_sentences(text: str) -> List[str]:
+    """Split into sentences without breaking inside citations.
+
+    A naive split on ". " breaks "Lee et al. 2020" into two fragments, so
+    only split where the next token starts with an uppercase letter, quote
+    or bracket (a real sentence boundary in academic prose).
+    """
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z\"'(\[])",
+                     (text or "").strip())
+    return [s.strip() for s in parts if s.strip()]
+
+
 def _sentences(text: str, max_sentences: int = 3, max_chars: int = 600) -> str:
-    parts = re.split(r"(?<=[.!?])\s+", text.strip())
-    picked = " ".join(p for p in parts[:max_sentences]).strip()
+    picked = " ".join(_split_sentences(text)[:max_sentences]).strip()
     return picked[:max_chars] + ("…" if len(picked) > max_chars else "")
+
+
+# --- Methodology picking: prefer THIS paper's own method -------------------
+# Live failure (2026-11-15): the "method" field showed a citation
+# ("Chiu & Tzeng 1999") instead of the paper's method — the top vector hit
+# for the methodology query was a literature-review passage describing
+# ANOTHER study's method. Fix: score candidates by method-signal sentences
+# and penalise citation-led text, then pick sentences that name a method.
+
+_METHOD_SIGNALS = {
+    "survey", "questionnaire", "participat", "respondent", "sample",
+    "interview", "focus group", "experiment", "randomized", "longitudinal",
+    "cross-sectional", "data were collected", "data collection",
+    "structural equation", "regression", "likert", "cronbach",
+    "recruited", "conducted", "administered", "measured",
+    "secondary data", "meta-analysis", "systematic review",
+    "case study", "ethnograph", "observation", "simulation", "collected",
+}
+
+_CITATION_RE = re.compile(
+    r"\b[A-Z][a-z]+(?:\s+(?:and|&)\s+[A-Z][a-z]+)?\s*\(\d{4}[a-z]?\)"
+    r"|\b[A-Z][a-z]+\s+et al\.?\s*,?\s*\(?\d{4}[a-z]?\)?")
+
+
+def _citation_density(text: str) -> float:
+    """Fraction of sentences dominated by (Author, Year) citations."""
+    sentences = _split_sentences(text)
+    if not sentences:
+        return 1.0
+    cited = sum(1 for s in sentences if _CITATION_RE.search(s))
+    return cited / len(sentences)
+
+
+def _method_sentence_score(sentence: str) -> int:
+    """Method-signal words minus a penalty for citation-led sentences."""
+    s = (sentence or "").lower()
+    score = sum(1 for sig in _METHOD_SIGNALS if sig in s)
+    if _CITATION_RE.search(sentence or ""):
+        score -= 2  # citation-led sentence is about someone else's method
+    return score
+
+
+def _pick_methodology(candidates: List[Dict]) -> tuple:
+    """Choose the methodology passage + text most likely to describe THIS
+    paper's own method (not a cited study's).
+
+    Returns (passage_dict_or_None, text_or_None). The passage keeps the
+    page/source provenance; the text prefers method-signal sentences.
+    """
+    best = None
+    for p in candidates or []:
+        text = p.get("passage_text", "")
+        sentences = _split_sentences(text)
+        if not sentences:
+            continue
+        signal = sum(1 for s in sentences if _method_sentence_score(s) > 0)
+        score = signal - 3 * _citation_density(text)
+        if best is None or score > best[0]:
+            best = (score, p, sentences)
+    if best is None:
+        return None, None
+    _, passage, sentences = best
+    signal = [s for s in sentences if _method_sentence_score(s) > 0]
+    picked = (signal or sentences)[:3]
+    out = " ".join(picked).strip()
+    if len(out) > 600:
+        out = out[:600] + "…"
+    return passage, (out or None)
 
 
 def _guess_sample_size(text: str) -> str | None:
@@ -203,11 +282,14 @@ def extract_structured_evidence(paper_id: str, query: str,
 
     objective = _anchored(hits["objective"][0], source_doi_or_url) \
         if hits["objective"] else None
-    methodology_hit = hits["methodology"][0] if hits["methodology"] else None
-    methodology = _anchored(methodology_hit, source_doi_or_url) \
-        if methodology_hit else None
-    sample_size = (_guess_sample_size(methodology_hit["passage_text"])
-                   if methodology_hit else None)
+    methodology_passage, methodology_text = _pick_methodology(
+        hits["methodology"])
+    methodology = None
+    if methodology_passage is not None:
+        a = _anchored(methodology_passage, source_doi_or_url)
+        methodology = dict(a, text=methodology_text or a["text"])
+    sample_size = (_guess_sample_size(methodology_passage["passage_text"])
+                   if methodology_passage else None)
 
     seen_pages = set()
     key_findings = []
