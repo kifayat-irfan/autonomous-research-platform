@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import (
     analysis_routes,
+    assistant_routes,
     audit_routes,
     cross_domain_routes,
     design_routes,
@@ -78,13 +79,14 @@ app.include_router(review_routes.router, prefix="/api")
 app.include_router(journal_routes.router, prefix="/api")
 app.include_router(intelligence_routes.router, prefix="/api")
 app.include_router(llm_routes.router, prefix="/api")
+app.include_router(assistant_routes.router, prefix="/api")
 
 
 @app.get("/", tags=["root"])
 def root():
     return {
         "service": settings.app_name,
-        "phase": "1 — Literature-bank MVP",
+        "phase": "1–3 complete — 12 agents + Supervisor",
         "docs": "/docs",
         "health": "/api/health",
     }

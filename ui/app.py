@@ -204,6 +204,53 @@ with st.sidebar:
 st.title("🔬 Autonomous Research Platform")
 st.caption("Phases 1–3 complete · 12 agents + Supervisor · every claim links to its source")
 
+# ---------------------------------------------------------------------------
+# Floating assistant (top-right) — RAG over the repo's own docs
+# ---------------------------------------------------------------------------
+st.markdown(
+    """
+    <style>
+    div[data-testid="stPopover"] {
+        position: fixed; top: 64px; right: 16px; z-index: 1000000;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+with st.popover("💬 Ask the assistant"):
+    st.caption("Ask about this platform — how to run it, what each agent "
+               "does, the pipeline steps, troubleshooting. Answers come from "
+               "the platform's own docs. Screenshots can't be read "
+               "(text-only model) — describe the error in words and I'll "
+               "point to the step.")
+    _shot = st.file_uploader("Screenshot (optional — for your own reference)",
+                             type=["png", "jpg", "jpeg"], key="asst_shot")
+    if _shot is not None:
+        st.image(_shot, caption="Your screenshot (kept in the browser — "
+                                "the model is text-only, so it is never sent "
+                                "or analysed).", width=280)
+    _q = st.text_input("Your question", key="asst_q",
+                       placeholder="e.g. How do I run the analysis?")
+    if st.button("Ask", key="asst_ask") and _q.strip():
+        with st.spinner("Checking the docs…"):
+            _ans = api_post("/assistant/chat",
+                            json={"question": _q.strip(),
+                                  "screenshot_attached": _shot is not None})
+        if _ans:
+            _hist = st.session_state.setdefault("assistant_history", [])
+            _hist.insert(0, {"q": _q.strip(), "a": _ans["answer"],
+                             "prov": _ans.get("provenance"),
+                             "sources": _ans.get("sources") or []})
+            st.session_state["assistant_history"] = _hist[:5]
+        else:
+            st.error("Assistant is unreachable — check the backend is running.")
+    for _h in st.session_state.get("assistant_history", [])[:3]:
+        with st.container(border=True):
+            st.markdown(f"**Q:** {_h['q']}")
+            st.markdown(_h["a"])
+            _src = f" · sources: {', '.join(_h['sources'])}" if _h["sources"] else ""
+            st.caption(f"via {_h['prov']}{_src}")
+
 tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11, tab12 = st.tabs([
     "🏠 Home",
     "🔎 Discovery",

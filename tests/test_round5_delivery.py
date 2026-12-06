@@ -307,3 +307,93 @@ def test_explicit_source_link_is_kept():
     })
     assert p.source_link.startswith("https://www.sciencedirect.com")
     db.close()
+
+
+# ---------------------------------------------------------------------------
+# 6. RAG assistant (floating chatbot): retrieval + honest fallback
+# ---------------------------------------------------------------------------
+
+def test_kb_loads_docs_and_faq():
+    from app import assistant_kb
+    kb = assistant_kb.get_kb()
+    assert len(kb.chunks) > 20
+    sources = {c["source"] for c in kb.chunks}
+    assert "README.md" in sources
+    assert "CLIENT-SESSION-CLICKPATH-CHEATSHEET.md" in sources
+    assert "FAQ" in sources
+
+
+def test_kb_retrieves_startup_docs():
+    from app import assistant_kb
+    hits = assistant_kb.get_kb().retrieve("how do I start the backend?", top_n=2)
+    assert hits
+    assert "uvicorn" in hits[0]["text"]
+
+
+def test_kb_retrieves_agent5_docs():
+    from app import assistant_kb
+    hits = assistant_kb.get_kb().retrieve("what does Agent 5 analysis do with a CSV?", top_n=2)
+    assert hits
+    assert "CSV" in hits[0]["text"] or "analysis" in hits[0]["text"].lower()
+
+
+def test_kb_empty_question_returns_nothing():
+    from app import assistant_kb
+    assert assistant_kb.get_kb().retrieve("", top_n=4) == []
+    assert assistant_kb.get_kb().retrieve("   ", top_n=4) == []
+
+
+def test_assistant_template_fallback_when_llm_off(monkeypatch):
+    """No key -> template answer from the docs, says so honestly."""
+    from app import assistant_kb
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    out = assistant_kb.answer("how do I start the backend?")
+    assert out["provenance"] == "template"
+    assert "uvicorn" in out["answer"]
+    assert "LLM is off" in out["answer"]
+    assert out["sources"]
+
+
+def test_assistant_uses_llm_when_configured(monkeypatch):
+    from app import assistant_kb
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("app.core.llm.complete",
+                        lambda *a, **k: "Run uvicorn first, then Streamlit.")
+    out = assistant_kb.answer("how do I start the backend?")
+    assert out["provenance"] == "llm"
+    assert "uvicorn" in out["answer"]
+
+
+def test_assistant_llm_failure_falls_back_to_template(monkeypatch):
+    from app import assistant_kb
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("app.core.llm.complete",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            llm_mod.LLMError("LLM request failed: timed out")))
+    out = assistant_kb.answer("how do I start the backend?")
+    assert out["provenance"] == "template"
+    assert "did not respond" in out["answer"]
+    assert "uvicorn" in out["answer"]
+
+
+def test_assistant_screenshot_note_is_honest(monkeypatch):
+    """A screenshot is never claimed to be read (text-only model)."""
+    from app import assistant_kb
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    out = assistant_kb.answer("what is wrong here?", screenshot_attached=True)
+    assert "can't read screenshots" in out["answer"]
+    assert "text-only" in out["answer"]
+
+
+def test_assistant_endpoint_wiring(monkeypatch):
+    """POST /assistant/chat calls the KB answer function."""
+    from app.api.assistant_routes import assistant_chat, AssistantChatRequest
+    from app import assistant_kb
+    monkeypatch.setattr(assistant_kb, "answer",
+                        lambda q, screenshot_attached=False, top_n=4: {
+                            "answer": "stub", "provenance": "template",
+                            "sources": [], "llm_note": None})
+    out = assistant_chat(AssistantChatRequest(
+        question="how do I start?", screenshot_attached=True))
+    assert out["answer"] == "stub"
