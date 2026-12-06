@@ -143,5 +143,30 @@ the user's Windows PC (Unified News API project), so no install is needed
 there. **Tests:** mocked-engine success path, missing-binary + missing-
 library + blank-image cases, retrieval/prompt wiring (real-binary tests
 are skip-guarded and run where Tesseract exists).
+**Order changed in Round 5f (§8): vision is tried FIRST, OCR is the
+automatic fallback.**
+
+### 8. SenseNova vision-first screenshot chain (Round 5f, 2026-12-06)
+SenseNova's own API guide (OpenSenseNova/SenseNova6.8 API.md, §7) says
+sensenova-6.8-flash-lite accepts OpenAI Vision-compatible image input (URL
++ Base64) — confirmed from public docs 2026-12-06 — but the model is a
+preview and the endpoint has been flaky (empty responses, 90s timeouts),
+so the code proves vision at runtime only, never from docs: `POST
+/assistant/chat-image` sends the screenshot to the chat-completions
+endpoint as `image_url` content (new `llm.complete_with_image()`, sharing
+the retry + error-recording path with `complete()`; images downscaled to
+1568px JPEG first). On ANY vision failure — no key, API error, images
+unsupported, timeout, empty reply, or "no readable text" — it
+automatically falls back to local Tesseract OCR; the user does nothing.
+The response reports `screenshot_method` ("sensenova-vision" / "ocr" /
+"none") and the UI shows it under each answer ("📷 Screenshot read via:
+…") plus the extracted/described text. **Tests:** vision payload shape,
+vision failure, image downscale, vision note, endpoint vision-success /
+vision→OCR / both-fail / no-key-skips-vision / non-image-400. Also fixed
+a leaked test env var (the Round 4 dotenv test left `LLM_MODEL=test-model`
+in `os.environ` for later tests).
+
+**Tests:** 92 passing, 2 skipped (47 before Round 5 + 45 new; the 2
+skipped are real-binary OCR tests that run where Tesseract exists).
 
 **Tests:** 71 passing (47 before Round 5 + 24 new).

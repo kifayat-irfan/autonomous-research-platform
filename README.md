@@ -240,11 +240,13 @@ Standalone agents (routers + UI tabs, outside the linear pipeline):
 The dashboard has a floating **💬 Ask the assistant** button (top-right).
 It answers questions about this platform — startup, agents, pipeline,
 troubleshooting — using RAG over the repo's own docs, via the configured
-LLM, with a template fallback that says so. It also accepts a screenshot
-upload: the screenshot's **text** is read on your own PC with local
-Tesseract OCR (the image never leaves the machine) and used together with
-your question to answer. It reads words, not layout/colours/pictures — the
-extracted text is shown under the upload so you can check it. Needs the
-Tesseract binary on the PC (Windows: `winget install
-UB-Mannheim.TesseractOCR`); without it the assistant asks you to paste the
-visible text instead. Python packages: `pip install pytesseract Pillow`.
+LLM, with a template fallback that says so. A screenshot upload is read
+**vision-first**: the image goes to SenseNova vision (the model accepts
+OpenAI-compatible image input), and if vision fails for any reason the
+assistant automatically falls back to local Tesseract OCR on your PC —
+no action needed. The answer shows which method read the screenshot
+("SenseNova vision" / "OCR"). OCR reads words, not layout/colours/pictures;
+the image never leaves your PC for OCR, and the extracted text is shown
+under the upload so you can check it. OCR needs the Tesseract binary on the
+PC (Windows: `winget install UB-Mannheim.TesseractOCR` — already installed
+on the demo machine). Python packages: `pip install pytesseract Pillow`.

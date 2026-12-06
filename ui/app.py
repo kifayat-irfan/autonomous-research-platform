@@ -220,43 +220,49 @@ st.markdown(
 with st.popover("💬 Ask the assistant"):
     st.caption("Ask about this platform — how to run it, what each agent "
                "does, the pipeline steps, troubleshooting. Answers come from "
-               "the platform's own docs. A screenshot's TEXT is read on your "
-               "PC (local OCR) — the model can't see layout, colours or "
-               "pictures, so check the extracted text below.")
+               "the platform's own docs. A screenshot is read with SenseNova "
+               "vision first; if that fails it falls back to local OCR on "
+               "your PC automatically — the method is shown under each answer.")
     _shot = st.file_uploader("Screenshot (optional)", type=["png", "jpg", "jpeg"],
                              key="asst_shot")
-    _shot_text, _shot_note = None, None
     if _shot is not None:
-        st.image(_shot, caption="Your screenshot (kept in the browser — "
-                                "only the extracted text is sent, never the "
-                                "image).", width=280)
-        with st.spinner("Reading text from the screenshot…"):
-            from app.screenshot_ocr import read_screenshot_text
-            _shot_text, _shot_note = read_screenshot_text(_shot.getvalue())
-        if _shot_text:
-            with st.expander("📝 Text read from your screenshot (check it)"):
-                st.code(_shot_text)
-        elif _shot_note:
-            st.info(_shot_note)
+        st.image(_shot, caption="Your screenshot.", width=280)
     _q = st.text_input("Your question", key="asst_q",
                        placeholder="e.g. How do I run the analysis?")
     if st.button("Ask", key="asst_ask") and _q.strip():
-        with st.spinner("Checking the docs…"):
-            _ans = api_post("/assistant/chat",
-                            json={"question": _q.strip(),
-                                  "screenshot_attached": _shot is not None,
-                                  "screenshot_text": _shot_text})
+        with st.spinner("Reading your screenshot and checking the docs…"):
+            if _shot is not None:
+                _ans = api_post(
+                    "/assistant/chat-image",
+                    files={"file": (_shot.name, _shot.getvalue(),
+                                    _shot.type or "image/png")},
+                    data={"question": _q.strip()})
+            else:
+                _ans = api_post("/assistant/chat",
+                                json={"question": _q.strip()})
         if _ans:
             _hist = st.session_state.setdefault("assistant_history", [])
             _hist.insert(0, {"q": _q.strip(), "a": _ans["answer"],
                              "prov": _ans.get("provenance"),
-                             "sources": _ans.get("sources") or []})
+                             "sources": _ans.get("sources") or [],
+                             "method": _ans.get("screenshot_method"),
+                             "shot_text": _ans.get("screenshot_text")})
             st.session_state["assistant_history"] = _hist[:5]
         else:
             st.error("Assistant is unreachable — check the backend is running.")
     for _h in st.session_state.get("assistant_history", [])[:3]:
         with st.container(border=True):
             st.markdown(f"**Q:** {_h['q']}")
+            _method = _h.get("method")
+            if _method == "sensenova-vision":
+                st.caption("📷 Screenshot read via: SenseNova vision")
+            elif _method == "ocr":
+                st.caption("📷 Screenshot read via: OCR (Tesseract — on this PC)")
+            elif _method == "none":
+                st.caption("📷 Screenshot could not be read — paste the visible text")
+            if _h.get("shot_text"):
+                with st.expander("📝 What the screenshot showed"):
+                    st.code(_h["shot_text"])
             st.markdown(_h["a"])
             _src = f" · sources: {', '.join(_h['sources'])}" if _h["sources"] else ""
             st.caption(f"via {_h['prov']}{_src}")

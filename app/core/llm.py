@@ -113,10 +113,13 @@ def _extract_text(data) -> str:
     return text.strip() if isinstance(text, str) else ""
 
 
-def complete(prompt: str, system: str | None = None,
-             max_tokens: int | None = None,
-             temperature: float = 0.4) -> str:
-    """Single chat completion. Raises LLMError on any failure."""
+def _chat(messages, max_tokens: int | None = None,
+          temperature: float = 0.4) -> str:
+    """POST one chat-completions request (one retry on empty content).
+
+    Shared by complete() and complete_with_image(). Raises LLMError on any
+    failure so callers can fall back (templates / OCR).
+    """
     cfg = _config()
     if not cfg["api_key"]:
         raise LLMError("LLM_API_KEY not set — LLM disabled.")
@@ -124,11 +127,6 @@ def complete(prompt: str, system: str | None = None,
         import requests
     except ImportError as exc:
         raise LLMError("requests library not available.") from exc
-
-    messages = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
 
     url = cfg["base_url"] + "/chat/completions"
     # The provider sometimes returns HTTP 200 with a message that carries no
@@ -170,6 +168,77 @@ def complete(prompt: str, system: str | None = None,
             log.warning("LLM returned no content (attempt 1/2); retrying once.")
     _record_error("LLM returned empty text.")
     raise LLMError("LLM returned empty text.")
+
+
+def complete(prompt: str, system: str | None = None,
+             max_tokens: int | None = None,
+             temperature: float = 0.4) -> str:
+    """Single text chat completion. Raises LLMError on any failure."""
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    return _chat(messages, max_tokens=max_tokens, temperature=temperature)
+
+
+VISION_PROMPT = (
+    "You are looking at a screenshot from the Autonomous Research Platform "
+    "dashboard (or an error dialog). Transcribe ALL visible text exactly — "
+    "error messages, buttons, status lines, tab names — then in one sentence "
+    "say what the user is probably stuck on. Do not invent text that is not "
+    "visible. If no text is visible, reply exactly: "
+    "No readable text in this screenshot."
+)
+
+
+def _prepare_image_b64(image_bytes: bytes, max_dim: int = 1568) -> str:
+    """Downscale + JPEG-encode screenshot bytes for a vision call.
+
+    Returns a data URI. Raises LLMError if Pillow is missing.
+    """
+    try:
+        import base64
+        import io
+        from PIL import Image
+    except ImportError as exc:
+        raise LLMError(
+            "Pillow is not installed — cannot prepare images.") from exc
+    img = Image.open(io.BytesIO(image_bytes))
+    if img.mode != "RGB":
+        img = img.convert("RGB")
+    if max(img.size) > max_dim:
+        scale = max_dim / max(img.size)
+        img = img.resize((int(img.width * scale), int(img.height * scale)),
+                         Image.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"
+
+
+def complete_with_image(prompt: str, image_bytes: bytes,
+                        max_tokens: int | None = None,
+                        temperature: float = 0.3) -> str:
+    """One vision chat completion (OpenAI-compatible image_url content).
+
+    Raises LLMError on any failure — the caller falls back to local OCR.
+    Whether the endpoint REALLY accepts images is proven by this call
+    succeeding at runtime, never assumed from docs: SenseNova's own API
+    guide says sensenova-6.8-flash-lite accepts OpenAI Vision-compatible
+    image input (URL + Base64), but the model is a preview and the
+    endpoint has been flaky (empty responses, 90s timeouts), so every
+    failure here must degrade to OCR automatically.
+    """
+    data_uri = _prepare_image_b64(image_bytes)
+    messages = [{
+        "role": "user",
+        "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": data_uri}},
+        ],
+    }]
+    return _chat(messages, max_tokens=max_tokens or 600,
+                 temperature=temperature)
 
 
 def status() -> dict:

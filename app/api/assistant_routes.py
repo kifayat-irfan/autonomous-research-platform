@@ -1,17 +1,37 @@
 """In-app assistant endpoint (floating chatbot in the Streamlit UI).
 
 POST /assistant/chat answers questions about THIS platform using RAG over
-the repo's own docs (see app/assistant_kb.py). The screenshot flag is
-honest by design: the chat model is text-only, so an uploaded screenshot
-is never claimed to be read — the answer says so and works from the
-user's typed description.
+the repo's own docs (see app/assistant_kb.py).
+
+POST /assistant/chat-image takes a screenshot upload + question and reads
+the screenshot in this order (user's order, 2026-12-06):
+  1. SenseNova vision FIRST — the image is sent to the chat-completions
+     endpoint as OpenAI-compatible image_url content. SenseNova's own API
+     guide says sensenova-6.8-flash-lite accepts vision input, but the
+     model is a preview and the endpoint has been flaky, so success is
+     proven at runtime only — never assumed from docs.
+  2. If vision fails for ANY reason (no key, API error, images
+     unsupported, timeout, empty reply), the endpoint AUTOMATICALLY falls
+     back to local Tesseract OCR (app/screenshot_ocr.py) — the user does
+     nothing; the switch is automatic. The response reports which method
+     read the screenshot ("sensenova-vision" / "ocr" / "none") so the UI
+     can show it.
 """
-from fastapi import APIRouter, HTTPException
+import logging
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app import assistant_kb
+from app.core import llm as llm_client
+from app.screenshot_ocr import read_screenshot_text
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
+
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 
 
 class AssistantChatRequest(BaseModel):
@@ -33,3 +53,64 @@ def assistant_chat(payload: AssistantChatRequest):
         question,
         screenshot_attached=payload.screenshot_attached,
         screenshot_text=payload.screenshot_text)
+
+
+def _read_screenshot(question: str, image_bytes: bytes) -> dict:
+    """Vision-first screenshot reading with automatic OCR fallback.
+
+    Returns {"method", "text"} where method is "sensenova-vision", "ocr"
+    or "none". Never raises for a vision/OCR failure — that is what the
+    fallback chain is for.
+    """
+    method, text = "none", None
+    if llm_client.is_configured():
+        try:
+            vision_text = llm_client.complete_with_image(
+                llm_client.VISION_PROMPT, image_bytes)
+            if vision_text and "no readable text" not in vision_text.lower():
+                return {"method": "sensenova-vision", "text": vision_text}
+            log.info("Vision returned no readable text; trying OCR.")
+        except Exception as exc:
+            log.warning("SenseNova vision failed (%s); falling back to OCR.",
+                        exc)
+    ocr_text, ocr_note = read_screenshot_text(image_bytes)
+    if ocr_text:
+        return {"method": "ocr", "text": ocr_text}
+    log.info("OCR also found nothing (%s).", ocr_note)
+    return {"method": "none", "text": None}
+
+
+@router.post("/chat-image", response_model=dict)
+def assistant_chat_image(question: str = Form(...),
+                         file: UploadFile = File(...)):
+    """Answer a question about an uploaded screenshot.
+
+    Reads the screenshot with SenseNova vision first; on ANY vision
+    failure automatically falls back to local Tesseract OCR. The response
+    includes screenshot_method ("sensenova-vision" / "ocr" / "none") and,
+    when text was read, screenshot_text, so the UI can show both.
+    """
+    q = (question or "").strip()
+    if not q:
+        raise HTTPException(status_code=400,
+                            detail="Ask a question first.")
+    if not file.filename or not file.filename.lower().endswith(_IMAGE_EXTS):
+        raise HTTPException(status_code=400,
+                            detail="Upload a screenshot image "
+                                   "(PNG, JPG or WebP).")
+    image_bytes = file.file.read()
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise HTTPException(status_code=400,
+                            detail="Screenshot is too large (max 10 MB).")
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Empty image file.")
+    shot = _read_screenshot(q, image_bytes)
+    out = assistant_kb.answer(
+        q, screenshot_attached=True,
+        screenshot_text=shot["text"],
+        screenshot_method=(shot["method"]
+                           if shot["method"] != "none" else None))
+    out["screenshot_method"] = shot["method"]
+    if shot["text"]:
+        out["screenshot_text"] = shot["text"][:2000]
+    return out

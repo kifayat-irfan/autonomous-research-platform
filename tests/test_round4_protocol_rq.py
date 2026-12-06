@@ -239,6 +239,11 @@ def test_load_dotenv_sets_missing_key(monkeypatch, tmp_path):
     llm_mod._load_dotenv(env_file)
     assert os.environ["LLM_API_KEY"] == "sk-test-123"
     assert os.environ["LLM_MODEL"] == "test-model"
+    # _load_dotenv writes straight into os.environ (bypassing monkeypatch
+    # tracking), so clean up explicitly — otherwise the test key/model
+    # leak into later tests in the same session.
+    os.environ.pop("LLM_API_KEY", None)
+    os.environ.pop("LLM_MODEL", None)
 
 
 def test_load_dotenv_never_overwrites(monkeypatch, tmp_path):

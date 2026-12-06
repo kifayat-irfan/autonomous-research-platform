@@ -588,7 +588,8 @@ def test_assistant_ocr_note_is_honest(monkeypatch):
     from app import assistant_kb
     monkeypatch.delenv("LLM_API_KEY", raising=False)
     out = assistant_kb.answer("what is wrong?", screenshot_attached=True,
-                              screenshot_text="Backend unreachable")
+                              screenshot_text="Backend unreachable",
+                              screenshot_method="ocr")
     assert "local OCR" in out["answer"]
     assert "not the layout" in out["answer"]
     assert "can't read screenshots" not in out["answer"]
@@ -612,3 +613,167 @@ def test_assistant_retrieval_uses_ocr_text(monkeypatch):
                                               "with uvicorn")
     assert any("uvicorn" in s.lower() or "backend unreachable" in s.lower()
                for s in out["sources"]) or "uvicorn" in out["answer"].lower()
+
+
+# ---------------------------------------------------------------------------
+# 8. SenseNova vision-first screenshot chain (Round 5f)
+# ---------------------------------------------------------------------------
+
+def test_complete_with_image_sends_image_url(monkeypatch):
+    """Vision call sends OpenAI-compatible image_url content (Base64)."""
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setenv("LLM_MODEL", "sensenova-6.8-flash-lite")
+    seen = {}
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen["json"] = json
+        return _FakeResp(200, {"choices": [{"message": {"content": "Backend unreachable error"}}]})
+
+    monkeypatch.setattr("requests.post", fake_post)
+    png = _sample_screenshot_png(["Backend unreachable"])
+    out = llm_mod.complete_with_image("What is shown?", png)
+    assert out == "Backend unreachable error"
+    content = seen["json"]["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": "What is shown?"}
+    assert content[1]["type"] == "image_url"
+    assert content[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert seen["json"]["model"] == "sensenova-6.8-flash-lite"
+
+
+def test_complete_with_image_failure_raises(monkeypatch):
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("requests.post",
+                        lambda *a, **k: _FakeResp(400, None, "bad request"))
+    with pytest.raises(llm_mod.LLMError, match="LLM HTTP 400"):
+        llm_mod.complete_with_image("What is shown?",
+                                    _sample_screenshot_png(["x"]))
+
+
+def test_prepare_image_downscales():
+    from app.core import llm as llm_mod
+    import base64
+    import io
+    pytest.importorskip("PIL")
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (3000, 2000), "white").save(buf, format="PNG")
+    uri = llm_mod._prepare_image_b64(buf.getvalue())
+    assert uri.startswith("data:image/jpeg;base64,")
+    raw = base64.b64decode(uri.split(",", 1)[1])
+    assert max(Image.open(io.BytesIO(raw)).size) <= 1568
+
+
+def test_assistant_vision_note(monkeypatch):
+    """Vision-read screenshots get the vision note, not the OCR note."""
+    from app import assistant_kb
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("app.core.llm.complete",
+                        lambda *a, **k: "Restart the backend.")
+    out = assistant_kb.answer("what is wrong?", screenshot_attached=True,
+                              screenshot_text="Backend unreachable — error dialog",
+                              screenshot_method="sensenova-vision")
+    assert out["provenance"] == "llm"
+    assert "SenseNova vision" in out["answer"]
+    assert out["screenshot_method"] == "sensenova-vision"
+
+
+def _chat_image_client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    return TestClient(app)
+
+
+def test_chat_image_vision_success(monkeypatch):
+    from app.core import llm as llm_mod
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda prompt, image_bytes, **k:
+                        "Backend unreachable — the backend is not running.")
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Restart the backend with uvicorn.")
+    c = _chat_image_client()
+    png = _sample_screenshot_png(["Backend unreachable"])
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", png, "image/png")},
+               data={"question": "what is wrong?"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["screenshot_method"] == "sensenova-vision"
+    assert "SenseNova vision" in d["answer"]
+    assert "Backend unreachable" in d["screenshot_text"]
+
+
+def test_chat_image_vision_fails_falls_back_to_ocr(monkeypatch):
+    """Vision 400 -> OCR automatically, no user action."""
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            llm_mod.LLMError("LLM HTTP 400: images unsupported")))
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: ("Backend unreachable", None))
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Restart the backend.")
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["screenshot_method"] == "ocr"
+    assert "local OCR" in d["answer"]
+
+
+def test_chat_image_both_fail_reports_none(monkeypatch):
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: True)
+    monkeypatch.setattr(llm_mod, "complete_with_image",
+                        lambda *a, **k: (_ for _ in ()).throw(
+                            llm_mod.LLMError("LLM request failed: timed out")))
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: (None, "No text found in this screenshot"))
+    monkeypatch.setattr(llm_mod, "complete",
+                        lambda *a, **k: "Paste the error text.")
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    d = r.json()
+    assert d["screenshot_method"] == "none"
+    assert "can't read screenshots" in d["answer"]
+
+
+def test_chat_image_no_key_skips_vision(monkeypatch):
+    """Without a key, vision is never attempted — straight to OCR."""
+    from app.core import llm as llm_mod
+    from app.api import assistant_routes
+    monkeypatch.setattr(llm_mod, "is_configured", lambda: False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    def boom(*a, **k):
+        raise AssertionError("vision must not be attempted without a key")
+
+    monkeypatch.setattr(llm_mod, "complete_with_image", boom)
+    monkeypatch.setattr(assistant_routes, "read_screenshot_text",
+                        lambda b: ("Backend unreachable", None))
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("shot.png", _sample_screenshot_png(["x"]),
+                               "image/png")},
+               data={"question": "what is wrong?"})
+    assert r.status_code == 200, r.text
+    assert r.json()["screenshot_method"] == "ocr"
+
+
+def test_chat_image_rejects_non_image():
+    c = _chat_image_client()
+    r = c.post("/api/assistant/chat-image",
+               files={"file": ("notes.txt", b"hello", "text/plain")},
+               data={"question": "what?"})
+    assert r.status_code == 400
