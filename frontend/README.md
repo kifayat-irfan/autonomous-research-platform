@@ -43,16 +43,17 @@ rerender or navigation). Destructive actions ask for confirmation first.
 ## Run it (Windows PC — PowerShell)
 
 The backend must already be running on port 8000, exactly as for Streamlit.
-Open **two** terminals in the repo folder.
+Open **two** terminals **in the repo folder itself**
+(`E:\autonomous-research-platform` — the folder that contains `app/`,
+`frontend/`, `ui/` and `.venv`).
 
 ```powershell
 # Terminal 1 — backend (http://localhost:8000, docs at /docs)
-cd research_platform
 .\.venv\Scripts\Activate.ps1
 uvicorn app.main:app --reload
 
 # Terminal 2 — React UI (http://localhost:5173)
-cd research_platform\frontend
+cd frontend
 npm install     # first time only (also after pulling new changes)
 npm run dev
 ```
@@ -63,15 +64,14 @@ If the backend runs somewhere else, change the URL in the sidebar
 **Connection** panel — it is saved in the browser and used for every call.
 The default is `http://localhost:8000`.
 
-Linux/macOS — same steps, shell syntax:
+Linux/macOS — same steps, shell syntax (from the repo folder):
 
 ```bash
-cd research_platform
 source .venv/bin/activate
 uvicorn app.main:app --reload
 
 # second terminal
-cd research_platform/frontend
+cd frontend
 npm install
 npm run dev
 ```
@@ -83,7 +83,6 @@ with the Streamlit app, so projects, tasks and papers show up in both UIs.
 ## Switch back to Streamlit
 
 ```powershell
-cd research_platform
 $env:BACKEND_URL="http://localhost:8000"; streamlit run ui/app.py
 ```
 
@@ -104,8 +103,8 @@ typecheck that counts.
 
 Backend suite (from the repo root):
 
-```bash
-~/workspace/rp_test_venv/bin/python -m pytest tests/ -q
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/ -q
 ```
 
 ## Structure
