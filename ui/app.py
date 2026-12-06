@@ -9,7 +9,9 @@ Tabs:
 COMPULSORY: every paper card, evidence entry and task log renders a
 clickable external URL link to the source DOI / PubMed / publisher page.
 """
+import base64
 import os
+from pathlib import Path
 
 import requests
 import streamlit as st
@@ -205,16 +207,72 @@ st.title("🔬 Autonomous Research Platform")
 st.caption("Phases 1–3 complete · 12 agents + Supervisor · every claim links to its source")
 
 # ---------------------------------------------------------------------------
-# Floating assistant (top-right) — RAG over the repo's own docs
+# Floating assistant (bottom-right mascot button) — RAG over the repo's docs
+# Clicking the round mascot opens the same chat dashboard (question box,
+# screenshot upload, answers, history). Streamlit's popover panel flips
+# above the button automatically (floating-ui flip middleware) since there
+# is no room below it.
 # ---------------------------------------------------------------------------
+def _mascot_data_uri() -> str:
+    """Mascot icon as a base64 data URI (Streamlit cannot serve a local
+    file path inside injected CSS). Empty string if the file is missing —
+    the popover then keeps its plain text label instead of crashing."""
+    try:
+        _p = Path(__file__).resolve().parent / "assets" / "assistant_mascot.webp"
+        return "data:image/webp;base64," + base64.b64encode(_p.read_bytes()).decode()
+    except OSError:
+        return ""
+
+
+_MASCOT_URI = _mascot_data_uri()
+_TRIGGER_CSS = ""
+if _MASCOT_URI:
+    _TRIGGER_CSS = """
+    /* Round mascot trigger — hides the text label + chevron (the label
+       stays as the button's aria-label for screen readers). */
+    div[data-testid="stPopover"] button[data-testid="stPopoverButton"] {
+        width: 64px !important; height: 64px !important;
+        min-width: 64px !important; min-height: 64px !important;
+        padding: 0 !important; border-radius: 50% !important;
+        background-image: url("__MASCOT_URI__") !important;
+        background-size: cover !important; background-position: center !important;
+        background-repeat: no-repeat !important;
+        border: 2px solid rgba(255, 255, 255, 0.35) !important;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
+        font-size: 0 !important; line-height: 0 !important; color: transparent !important;
+        overflow: hidden !important;
+        transition: transform 0.15s ease !important;
+    }
+    div[data-testid="stPopover"] button[data-testid="stPopoverButton"]:hover {
+        transform: scale(1.07) !important;
+    }
+    div[data-testid="stPopover"] button[data-testid="stPopoverButton"] svg,
+    div[data-testid="stPopover"] button[data-testid="stPopoverButton"] span {
+        display: none !important;
+    }
+    """.replace("__MASCOT_URI__", _MASCOT_URI)
 st.markdown(
     """
     <style>
+    /* Floating circular mascot button, bottom-right */
     div[data-testid="stPopover"] {
-        position: fixed; top: 64px; right: 16px; z-index: 1000000;
+        position: fixed; bottom: 24px; right: 24px; top: auto; left: auto;
+        width: 64px; height: 64px; z-index: 1000000;
+    }
+    __TRIGGER_CSS__
+    /* Chat panel: roomy and scrollable when it opens above the button. */
+    div[data-testid="stPopoverBody"] {
+        min-width: 360px !important;
+        max-height: 70vh !important;
+        overflow-y: auto !important;
+    }
+    @media (max-width: 480px) {
+        div[data-testid="stPopoverBody"] {
+            min-width: calc(100vw - 48px) !important;
+        }
     }
     </style>
-    """,
+    """.replace("__TRIGGER_CSS__", _TRIGGER_CSS),
     unsafe_allow_html=True,
 )
 with st.popover("💬 Ask the assistant"):
