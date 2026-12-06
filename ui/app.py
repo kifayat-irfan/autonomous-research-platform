@@ -77,6 +77,20 @@ def api_post(path: str, json: dict | None = None, files: dict | None = None,
         return None
 
 
+def api_post_rerun(path: str, **kw) -> None:
+    """POST, then rerun ONLY on success.
+
+    api_post() already surfaces a backend failure via st.error — but an
+    unconditional st.rerun() on the next line wipes that message before the
+    user can read it (observed 2026-12-06: "Advance to analysis" failed,
+    the app spun and stopped, no run appeared, phase unchanged, no error
+    visible). Rerun only when the call returned a result; on failure the
+    error stays on screen.
+    """
+    if api_post(path, **kw) is not None:
+        st.rerun()
+
+
 def source_link_md(label: str, url: str | None) -> str:
     if url:
         return f"[{label}]({url})"
@@ -772,30 +786,25 @@ with tab4:
                     note = st.text_input("Note", key=f"note_{t['task_id']}")
                     a, b = st.columns(2)
                     if a.button("✅ Approve", key=f"ap_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/approve",
-                                 json={"approved": True, "note": note})
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/approve",
+                                       json={"approved": True, "note": note})
                     if b.button("❌ Reject", key=f"rj_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/approve",
-                                 json={"approved": False, "note": note})
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/approve",
+                                       json={"approved": False, "note": note})
                 elif t["status"] == "needs_pdf_upload":
                     st.info("Upload missing PDFs in the Discovery tab, then:")
                     if st.button("▶ Resume", key=f"rs_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/resume")
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/resume")
                 elif t["status"] == "failed":
                     if st.button("🔁 Retry", key=f"rt_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/retry")
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/retry")
                 elif t["status"] == "verified":
                     gaps = api_get("/gaps", params={"task_id": t["task_id"]}) or []
                     if not gaps:
                         st.info("Phase 1 complete. Continue to Phase 2:")
                         if st.button("💡 Gap discovery (Agent 3)",
                                      key=f"g3_{t['task_id']}"):
-                            api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-gaps")
-                            st.rerun()
+                            api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-gaps")
                     else:
                         st.success("Phase 2 pipeline finished for this task.")
                 elif t["status"] == "needs_gap_approval":
@@ -805,30 +814,26 @@ with tab4:
                                        "observational"], key=f"dt_{t['task_id']}")
                     if st.button("📋 Advance to design (Agent 4)",
                                  key=f"ad_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-design",
-                                 json={"design_type": dtype})
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-design",
+                                       json={"design_type": dtype})
                 elif t["status"] == "needs_protocol_approval":
                     st.info("Review protocols in *Protocols*, then:")
                     if st.button("🛡️ Advance to audit (Agent 7)",
                                  key=f"au_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-audit")
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-audit")
                     st.caption("Or continue to Phase 3: upload the dataset in the "
                                "*Analysis* tab and advance from there.")
                 elif t["status"] == "needs_analysis_approval":
                     st.info("Review results in the *Analysis* tab, then:")
                     if st.button("✍️ Advance to writing (Agent 6)",
                                  key=f"aw_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
-                                 json={})
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
+                                       json={})
                 elif t["status"] == "needs_manuscript_approval":
                     st.info("Review the draft in the *Writing* tab, then:")
                     if st.button("🛡️ Final audit (Agent 7)",
                                  key=f"fa_{t['task_id']}"):
-                        api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
-                        st.rerun()
+                        api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
                 elif t["status"] == "blocked":
                     st.error("⛔ Blocked by high-severity audit flags. "
                              "See *Audit & Quality* tab.")
@@ -920,9 +925,8 @@ with tab5:
                 "Design type", ["mixed_methods", "survey", "experimental",
                                 "observational"], key="adv_gap_dtype")
             if st.button("📋 Advance to design (Agent 4)"):
-                api_post(f"/supervisor/tasks/{topts[tsel]}/advance-to-design",
-                         json={"design_type": adtype})
-                st.rerun()
+                api_post_rerun(f"/supervisor/tasks/{topts[tsel]}/advance-to-design",
+                               json={"design_type": adtype})
         else:
             st.caption("No tasks waiting on gap decisions.")
 
@@ -1087,8 +1091,7 @@ with tab6:
             tsel = st.selectbox("Task awaiting protocol decisions",
                                 list(topts.keys()), key="adv_proto_task")
             if st.button("🛡️ Advance to audit (Agent 7)"):
-                api_post(f"/supervisor/tasks/{topts[tsel]}/advance-to-audit")
-                st.rerun()
+                api_post_rerun(f"/supervisor/tasks/{topts[tsel]}/advance-to-audit")
         else:
             st.caption("No tasks waiting on protocol decisions.")
 
@@ -1325,12 +1328,13 @@ with tab8:
             if st.button("📊 Advance to analysis (Agent 5)") and up2 is not None:
                 import json as _json
                 with st.spinner("Agent 5 analyzing…"):
-                    api_post(
+                    _res = api_post(
                         f"/supervisor/tasks/{topts[tsel]}/advance-to-analysis",
                         files={"file": (up2.name, up2.getvalue(), "text/csv")},
                         data={"analysis_type": atype2,
                               "config": _json.dumps(cfg2)})
-                st.rerun()
+                if _res is not None:
+                    st.rerun()
 
 # ---------------------------------------------------------------------------
 # TAB 9 — Writing (Agent 6)
@@ -1455,13 +1459,11 @@ with tab9:
             t = topts[tsel]
             if t["status"] == "needs_analysis_approval":
                 if st.button("✍️ Advance to writing (Agent 6)"):
-                    api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
-                             json={})
-                    st.rerun()
+                    api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-writing",
+                                   json={})
             else:
                 if st.button("🛡️ Final audit (Agent 7)"):
-                    api_post(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
-                    st.rerun()
+                    api_post_rerun(f"/supervisor/tasks/{t['task_id']}/advance-to-final-audit")
 
 # ---------------------------------------------------------------------------
 # TAB 10 — Systematic Review (Agent 10)
