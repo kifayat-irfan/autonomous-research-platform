@@ -221,3 +221,89 @@ def test_regression_results_unchanged():
     text = agent6._sec_results({"analyses": [run], "evidence": []}, "")
     assert "trust_av_1to7: b = 0.5" in text
     assert "R² = 0.5" in text
+
+
+# ---------------------------------------------------------------------------
+# 4. LLM failure visibility (sidebar "active" hid real endpoint failures)
+# ---------------------------------------------------------------------------
+
+class _FakeResp:
+    def __init__(self, status_code=200, payload=None, text=""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError("not json")
+        return self._payload
+
+
+def test_llm_failure_is_recorded_and_visible(monkeypatch):
+    """A failed call records last_error; status() exposes it for the UI."""
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("requests.post", lambda *a, **k: (_ for _ in ()).throw(
+        ConnectionError("Connection to token.sensenova.ai timed out.")))
+    with pytest.raises(llm_mod.LLMError):
+        llm_mod.complete("hello")
+    err = llm_mod.last_error()
+    assert err["message"] and "timed out" in err["message"]
+    assert err["at"]
+    assert "timed out" in llm_mod.status()["last_error"]
+
+
+def test_llm_success_clears_last_error(monkeypatch):
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    llm_mod._record_error("previous failure")
+    monkeypatch.setattr("requests.post", lambda *a, **k: _FakeResp(
+        200, {"choices": [{"message": {"content": "hello"}}]}))
+    assert llm_mod.complete("hello") == "hello"
+    assert llm_mod.last_error()["message"] is None
+    assert llm_mod.status()["last_error"] is None
+
+
+def test_llm_empty_response_records_error(monkeypatch):
+    """Content-less 200 (observed live 2026-11-15) is recorded, not silent."""
+    from app.core import llm as llm_mod
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    monkeypatch.setattr("requests.post", lambda *a, **k: _FakeResp(
+        200, {"choices": [{"message": {}}]}))
+    with pytest.raises(llm_mod.LLMError, match="empty text"):
+        llm_mod.complete("hello")
+    assert llm_mod.status()["last_error"] == "LLM returned empty text."
+
+
+# ---------------------------------------------------------------------------
+# 5. Paper source link derived from DOI
+# ---------------------------------------------------------------------------
+
+def test_manual_paper_gets_doi_source_link():
+    """A manual upload with a DOI but no source_link gets a clickable
+    doi.org link, so 'Open source' works on every paper card."""
+    from app.services import paper_service
+    db = _mem_db()
+    p = paper_service.upsert_paper(db, {
+        "doi": "10.1016/j.trf.2026.103785",
+        "title": "Understanding electric motorcycle adoption in Pakistan",
+        "authors": ["Pervez"], "journal": "Transportation Research Part F",
+        "year": 2026, "source_api": "manual_upload",
+        "source_link": None, "status": "pdf_acquired",
+    })
+    assert p.source_link == "https://doi.org/10.1016/j.trf.2026.103785"
+    db.close()
+
+
+def test_explicit_source_link_is_kept():
+    from app.services import paper_service
+    db = _mem_db()
+    p = paper_service.upsert_paper(db, {
+        "doi": "10.1016/j.trf.2026.103785",
+        "title": "Some paper",
+        "source_api": "semantic_scholar",
+        "source_link": "https://www.sciencedirect.com/science/article/pii/X",
+        "status": "metadata_only",
+    })
+    assert p.source_link.startswith("https://www.sciencedirect.com")
+    db.close()

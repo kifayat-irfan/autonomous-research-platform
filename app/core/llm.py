@@ -21,12 +21,31 @@ Design rules:
 """
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 DEFAULT_BASE_URL = "https://token.sensenova.ai/v1"
 DEFAULT_MODEL = "sensenova-6.8-flash-lite"
+
+# Last LLM failure, kept in-process so the UI can show it honestly:
+# the sidebar says "LLM: active" when a key is configured, but the
+# endpoint itself can still fail (observed 2026-11-15: content-less
+# responses + 90s connect timeouts while the indicator said active).
+# Agents fall back to templates silently; this record makes the failure
+# visible instead. Never holds the key.
+_last_error: dict = {"message": None, "at": None}
+
+
+def _record_error(message: str) -> None:
+    _last_error["message"] = message
+    _last_error["at"] = datetime.now(timezone.utc).isoformat()
+
+
+def last_error() -> dict:
+    """Copy of the last LLM failure (message + UTC timestamp), or Nones."""
+    return dict(_last_error)
 
 
 def _load_dotenv(path: Path | None = None) -> None:
@@ -129,20 +148,27 @@ def complete(prompt: str, system: str | None = None,
                       "max_tokens": max_tokens or cfg["max_tokens"]},
                 timeout=cfg["timeout"])
         except Exception as exc:
+            _record_error(f"LLM request failed: {exc}")
             raise LLMError(f"LLM request failed: {exc}") from exc
 
         if resp.status_code != 200:
+            _record_error(f"LLM HTTP {resp.status_code}: "
+                          f"{resp.text[:200]}")
             raise LLMError(f"LLM HTTP {resp.status_code}: "
                            f"{resp.text[:300]}")
         try:
             data = resp.json()
         except ValueError as exc:
+            _record_error(f"LLM response is not JSON: {exc}")
             raise LLMError(f"LLM response is not JSON: {exc}") from exc
         text = _extract_text(data)
         if text:
+            _last_error["message"] = None
+            _last_error["at"] = None
             return text
         if attempt == 0:
             log.warning("LLM returned no content (attempt 1/2); retrying once.")
+    _record_error("LLM returned empty text.")
     raise LLMError("LLM returned empty text.")
 
 
@@ -151,4 +177,6 @@ def status() -> dict:
     cfg = _config()
     return {"configured": is_configured(),
             "base_url": cfg["base_url"],
-            "model": cfg["model"]}
+            "model": cfg["model"],
+            "last_error": _last_error["message"],
+            "last_error_at": _last_error["at"]}

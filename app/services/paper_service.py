@@ -73,7 +73,11 @@ def upsert_paper(db: Session, paper_dict: dict, project_id: str | None = None,
         "abstract": paper_dict.get("abstract"),
         "oa_url": paper_dict.get("oa_url"),
         "source_api": paper_dict.get("source_api"),
-        "source_link": paper_dict.get("source_link"),
+        # A paper with a DOI but no source link still needs a clickable
+        # source: derive the DOI resolver link (manual uploads never send
+        # source_link, so their cards had no working "Open source" link).
+        "source_link": paper_dict.get("source_link") or (
+            f"https://doi.org/{doi}" if doi else None),
     }
     if project_id:
         fields["project_id"] = project_id

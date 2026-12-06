@@ -116,13 +116,13 @@ def status_badge(status: str) -> str:
         "queued": "gray", "running": "blue", "needs_approval": "orange",
         "verified": "green", "failed": "red",
         "machine_extracted": "gray", "needs_review": "orange",
-        "verified": "green", "rejected": "red",
+        "rejected": "red",
         "researcher_approved": "green", "unverified": "gray",
         "needs_gap_approval": "orange", "needs_protocol_approval": "orange",
         "blocked": "red", "challenged_pass": "green",
         "challenged_disproved": "red", "pending": "gray",
-        "approved": "green", "rejected": "red",
-        "pass": "green", "fail": "orange",
+        "approved": "green",
+        "pass": "green", "fail": "red",
         "pending_search": "gray",
     }
     return f":{colors.get(status, 'gray')}[{status}]"
@@ -169,6 +169,10 @@ with st.sidebar:
         llm_s = api_get("/llm/status") or {}
         if llm_s.get("configured"):
             st.success(f"🤖 LLM: active ({llm_s.get('model', '?')})")
+            if llm_s.get("last_error"):
+                st.warning(f"⚠️ Last LLM call failed: "
+                           f"{str(llm_s['last_error'])[:160]} — "
+                           f"agents used templates.")
         else:
             st.caption("🤖 LLM: off — template mode.")
     except Exception:
@@ -198,7 +202,7 @@ with st.sidebar:
                     st.error("Could not save the key — check the backend.")
 
 st.title("🔬 Autonomous Research Platform")
-st.caption("Phase 1 — Literature-bank MVP · every claim links to its source")
+st.caption("Phases 1–3 complete · 12 agents + Supervisor · every claim links to its source")
 
 tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11, tab12 = st.tabs([
     "🏠 Home",
