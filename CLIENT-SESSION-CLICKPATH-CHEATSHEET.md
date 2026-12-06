@@ -51,8 +51,12 @@ task and the pipeline will not advance (we lost ~10 minutes on this twice).
    any sentence in the final manuscript traces back to the exact PDF page.
 2. **Audit rule:** HIGH-severity flags BLOCK the pipeline; nothing is
    auto-fixed — a human fixes and re-runs. (This is a feature, not a bug.)
-3. **Journal matching (Agent 11):** scores only, never submits — and the DB
-   has no mobility/AV journals, so expect generic matches (nursing run got
-   PLOS ONE at 11%). Set that expectation before clicking it.
-4. **If a protocol looks weak:** reject it — but know there is currently no
-   regenerate button (fix planned), so rejection stalls until you re-draft.
+3. **Journal matching (Agent 11):** scores only, never submits — the DB now
+   has 48 journals including transport ones (TR Parts A/E/F, Accident
+   Analysis & Prevention, Journal of Safety Research, Travel Behaviour and
+   Society), so the client query ranks Transportation Research Part F #1.
+   APCs/requirements are date-stamped — verify on the official journal page
+   before submitting.
+4. **If a protocol looks weak:** reject it, or use "🔄 Regenerate protocol"
+   on the protocol card (leave constructs blank to re-extract them from the
+   evidence) — the old version is kept as "superseded", never deleted.

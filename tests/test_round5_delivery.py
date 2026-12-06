@@ -337,6 +337,16 @@ def test_kb_retrieves_agent5_docs():
     assert "CSV" in hits[0]["text"] or "analysis" in hits[0]["text"].lower()
 
 
+def test_kb_retrieves_regenerate_faq_over_stale_plan():
+    """The regenerate FAQ must outrank the Oct-13 plan doc, which still
+    describes 'no regenerate button' as the problem statement."""
+    from app import assistant_kb
+    hits = assistant_kb.get_kb().retrieve("how do I regenerate a weak protocol?", top_n=2)
+    assert hits
+    assert hits[0]["source"] == "FAQ"
+    assert "Regenerate" in hits[0]["text"]
+
+
 def test_kb_empty_question_returns_nothing():
     from app import assistant_kb
     assert assistant_kb.get_kb().retrieve("", top_n=4) == []

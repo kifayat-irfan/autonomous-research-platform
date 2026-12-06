@@ -117,6 +117,13 @@ _FAQ = [
      "Analysis & Prevention, Journal of Safety Research, Travel Behaviour and "
      "Society). Scores only — the system never submits. APCs and requirements are "
      "date-stamped; always verify on the official journal page before submitting."),
+    ("How to fix a weak protocol (regenerate)",
+     "On the protocol card in the Protocols tab, open 'Regenerate protocol', "
+     "leave Constructs blank to re-extract them from the evidence (or type your "
+     "own, comma-separated), pick the design type, and click Regenerate. The old "
+     "version is kept as 'superseded' — never deleted. If the LLM is off or times "
+     "out, the regeneration still works: RQs fall back to a construct-aware "
+     "template that names the real constructs from your research question."),
     ("Troubleshooting: backend unreachable",
      "The sidebar shows 'Backend unreachable'. Check Terminal 1 is still running "
      "uvicorn (restart it: Ctrl+C, then uvicorn app.main:app --reload from the "

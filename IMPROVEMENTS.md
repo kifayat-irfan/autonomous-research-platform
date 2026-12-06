@@ -66,3 +66,68 @@ gate. Works for rejected AND approved-but-weak protocols, no pipeline restart.
 **Tests:** 21 passing (`tests/test_agent4_improvements.py` + `tests/test_round2_improvements.py`).
 
 ## 3. (future runs…)
+
+## ✅ IMPLEMENTED 2026-12-06 — Round 5: delivery-day hardening
+
+### 1. Agent 2: methodology picker reports the paper's OWN method (was HIGH)
+**Was:** the "method" field showed a citation ("Chiu & Tzeng 1999") — the top
+vector hit for the methodology query was a literature-review passage about
+another study's method.
+**Now:** candidates are scored by method-signal sentences minus a
+citation-density penalty; within the winner, method-signal sentences are
+preferred over citation-led ones. Sentence splitting no longer breaks on
+"et al." citations.
+**Tests:** 5 in `tests/test_round5_delivery.py`.
+
+### 2. Agent 3: junk keyword gaps gone (was HIGH)
+**Was:** "Thin empirical coverage of 'theoretical'" / "'laws'" — generic
+academic-discourse words became gap themes; the researcher rejected 4 of 5
+gaps live (2026-11-15).
+**Now:** `_THEME_DENYLIST` (theory/framework/model/laws/reflect/effect/
+association/methodology/…) is skipped when building themes. Real themes
+(trust, electric, …) still surface.
+**Tests:** 2 in `tests/test_round5_delivery.py`.
+
+### 3. Agent 6: Results section renders numbers for full_suite + anova (was HIGH)
+**Was:** `_sec_results` had no branch for `full_suite` (the recommended
+one-click analysis) or `anova` — the manuscript Results section showed only
+a header + source line, no statistics.
+**Now:** full_suite renders the nested OLS coefficients + R² + strongest
+correlations; anova renders F/p/eta². The `n=?` header for full_suite is
+fixed in both the section and the LLM materials brief.
+**Tests:** 3 in `tests/test_round5_delivery.py`.
+
+### 4. Honest LLM status (was MEDIUM)
+**Was:** the sidebar said "LLM: active" while SenseNova was returning empty
+responses and 90s timeouts — failures were invisible.
+**Now:** `app/core/llm.py` records the last failure (message + UTC time) on
+every failure path and clears it on success; `GET /llm/status` exposes
+`last_error`/`last_error_at`; the sidebar shows a warning when the endpoint
+is failing. Fallbacks are unchanged (retry once → templates).
+**Tests:** 3 in `tests/test_round5_delivery.py`.
+
+### 5. DOI source links + UI labels (was LOW)
+- `upsert_paper` derives `https://doi.org/<doi>` when a DOI exists but no
+  source link was given — manual uploads never sent one, so paper cards had
+  no working "Open source" link. **Tests:** 2.
+- Header caption no longer says "Phase 1 — Literature-bank MVP" (all 3
+  phases are complete); `status_badge` deduped, "fail" is now red; the
+  `/` endpoint reports "1–3 complete".
+- Docs: cheatsheet corrected (regenerate button exists; journal DB now has
+  48 journals incl. transport), README gained a Windows (PowerShell)
+  quickstart, LLM `.env` notes, and an updated roadmap.
+
+### 6. Floating RAG assistant (new)
+Top-right "💬 Ask the assistant" popover in the Streamlit UI + `POST
+/assistant/chat`. Retrieval over the repo's own docs (README, cheatsheet,
+IMPROVEMENTS.md, implementation plan, agent docstrings) plus a hand-written
+demo FAQ; stdlib TF-IDF-style scoring, no new dependency. Answers via the
+existing LLM client with retrieved context; LLM off/unreachable → template
+answer built from the retrieved chunks, labelled honestly. Screenshot
+upload is accepted but never claimed to be read — the model is text-only
+(sensenova-6.8-flash-lite), so the image stays in the browser and the
+answer works from the typed description.
+**Tests:** 9 in `tests/test_round5_delivery.py` (+ live smoke test of the
+endpoint: template answer with FAQ sources, empty question → 400).
+
+**Tests:** 71 passing (47 before Round 5 + 24 new).

@@ -76,6 +76,20 @@ uvicorn app.main:app --reload
 BACKEND_URL=http://localhost:8000 streamlit run ui/app.py
 ```
 
+Windows (PowerShell) — same steps, Windows syntax:
+
+```powershell
+cd research_platform
+python -m venv .venv; .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# Terminal 1 — backend (http://localhost:8000, docs at /docs)
+uvicorn app.main:app --reload
+
+# Terminal 2 — dashboard (http://localhost:8501)
+$env:BACKEND_URL="http://localhost:8000"; streamlit run ui/app.py
+```
+
 Optional `.env` in the project root:
 
 ```
@@ -83,6 +97,19 @@ DATABASE_URL=sqlite:///./data/research_platform.db
 SEMANTIC_SCHOLAR_API_KEY=        # optional, raises S2S rate limits
 NCBI_EMAIL=you@example.com       # polite NCBI identification
 ```
+
+The LLM key is normally pasted in the sidebar ("🤖 LLM settings") — it is
+saved to the gitignored `.env` automatically and takes effect immediately.
+It can also be set here directly:
+
+```
+LLM_API_KEY=sk-…
+LLM_BASE_URL=https://token.sensenova.ai/v1   # default
+LLM_MODEL=sensenova-6.8-flash-lite          # default
+```
+
+Without a key the platform runs in template mode (sidebar: "LLM: off") —
+every agent still works, RQs and manuscript prose are just plainer.
 
 ## The supervised pipeline
 
@@ -199,6 +226,20 @@ Standalone agents (routers + UI tabs, outside the linear pipeline):
 
 ## Roadmap
 
-- Phase 1 (this repo): Agents 1, 2, 8 + Supervisor, Streamlit UI.
-- Phase 2 (this repo): Agents 3, 4, 7, 9 + gated supervisor advancement.
-- Phase 3 (this repo): Agents 5, 6, 10, 11, 12 + 5 new UI tabs — **platform complete**.
+- Phase 1 ✅ complete: Agents 1, 2, 8 + Supervisor, Streamlit UI.
+- Phase 2 ✅ complete: Agents 3, 4, 7, 9 + gated supervisor advancement.
+- Phase 3 ✅ complete: Agents 5, 6, 10, 11, 12 + 5 new UI tabs — **platform complete**.
+- Delivery hardening (Round 5, 2026-12-06): Agent 2 methodology picker
+  (own method, not cited studies'), Agent 3 junk-theme filter, Agent 6
+  Results numbers for full-suite/ANOVA, honest LLM failure status, DOI
+  source links, floating RAG assistant widget (top-right, answers from
+  the repo's own docs), Windows quickstart.
+
+## In-app assistant
+
+The dashboard has a floating **💬 Ask the assistant** button (top-right).
+It answers questions about this platform — startup, agents, pipeline,
+troubleshooting — using RAG over the repo's own docs, via the configured
+LLM, with a template fallback that says so. It also accepts a screenshot
+upload, but the chat model is text-only: screenshots are never claimed to
+be read; the answer works from your typed description instead.
