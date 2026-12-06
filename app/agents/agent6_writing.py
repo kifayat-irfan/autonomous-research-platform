@@ -14,7 +14,9 @@ COMPULSORY RULES (spec 2 / Agent 6):
 """
 import json
 import logging
+import os
 import re
+import time
 from collections import Counter
 from typing import Dict, List
 
@@ -98,6 +100,228 @@ def _style_hint(profile: Dict | None) -> str:
     else:
         bits.append("first person ('we') is acceptable")
     return "Style guidance: " + "; ".join(bits) + "." if bits else ""
+
+
+# ---------------------------------------------------------------------------
+# 1b. Automatic tone learning (Round 5k)
+#
+# The profile used to be static: it was written only through the explicit
+# POST /writing/style-profile endpoint. Now the agent LEARNS the client's
+# tone over time — every paper added to the bank and every approved
+# manuscript folds into the corpus and a new profile version is saved.
+# Each version is a ProjectDecision of type "style_profile" (Agent 8);
+# get_latest_decision() returns the newest, so drafting always uses the
+# latest profile. A bad/empty recompute never wipes a good profile.
+# ---------------------------------------------------------------------------
+
+# Corpus bounds: keep every recompute fast (pure regex over bounded text).
+MAX_PAPERS_PER_REFRESH = 20
+CHARS_PER_PAPER = 6000
+MAX_CORPUS_CHARS = 120_000
+MIN_CORPUS_WORDS = 200
+MIN_TEXT_WORDS = 50
+# "papers_added" fires once per paper in a bulk upload — a short cooldown
+# keeps a 9-paper batch from paying for 9 full recomputes. The UI's
+# trailing rebuild (or the next trigger) always lands the final state.
+_PAPER_REFRESH_COOLDOWN_S = 120
+_last_paper_refresh: Dict[str, float] = {}
+
+
+def _profile_is_sane(profile: Dict) -> bool:
+    """Sanity-gate a recomputed profile before it may replace the old one."""
+    try:
+        avg = float(profile["avg_sentence_length_words"])
+        if not (3 <= avg <= 80):
+            return False
+        for key in ("passive_constructions_per_1000w",
+                    "hedging_per_1000w", "first_person_per_1000w"):
+            val = float(profile.get(key, -1))
+            if val < 0 or val > 1000:
+                return False
+        if int(profile.get("n_texts", 0)) < 1:
+            return False
+        return True
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _paper_text(paper, has_fitz: bool) -> str:
+    """Bounded style text for one paper: abstract + first pages of the PDF."""
+    parts = []
+    if paper.abstract and paper.abstract.strip():
+        parts.append(paper.abstract.strip())
+    if has_fitz and paper.pdf_path and os.path.exists(paper.pdf_path):
+        try:
+            import fitz
+            doc = fitz.open(paper.pdf_path)
+            try:
+                for page in list(doc)[:3]:
+                    text = (page.get_text() or "").strip()
+                    if text:
+                        parts.append(text)
+                    if sum(len(x) for x in parts) >= CHARS_PER_PAPER:
+                        break
+            finally:
+                doc.close()
+        except Exception:
+            log.warning("Could not read PDF %s for style corpus",
+                        paper.pdf_path, exc_info=True)
+    return "\n\n".join(parts)[:CHARS_PER_PAPER]
+
+
+def _project_corpus_texts(db: Session, project_id: str):
+    """Gather the tone-learning corpus: project papers + approved manuscripts.
+
+    Returns (texts, n_papers_with_text, n_approved_manuscripts).
+    """
+    from app.models.schemas import Manuscript, Paper
+    try:
+        import fitz  # noqa: F401
+        has_fitz = True
+    except ImportError:
+        has_fitz = False
+        log.info("PyMuPDF not installed; style corpus uses abstracts only.")
+    papers = list(db.scalars(
+        select(Paper).where(Paper.project_id == project_id)
+        .order_by(Paper.created_at.desc())
+        .limit(MAX_PAPERS_PER_REFRESH)).all())
+    texts, n_papers, total = [], 0, 0
+    for paper in papers:
+        text = _paper_text(paper, has_fitz)
+        if len(text.split()) >= MIN_TEXT_WORDS:
+            texts.append(text)
+            n_papers += 1
+            total += len(text)
+        if total >= MAX_CORPUS_CHARS:
+            break
+    manuscripts = list(db.scalars(
+        select(Manuscript).where(
+            Manuscript.project_id == project_id,
+            Manuscript.approval_status == "approved")).all())
+    n_ms = 0
+    for ms in manuscripts:
+        try:
+            mtext = "\n\n".join(str(v) for v in ms.sections_dict.values())
+        except Exception:
+            continue
+        if len(mtext.split()) >= MIN_TEXT_WORDS:
+            texts.append(mtext[:20000])
+            n_ms += 1
+    return texts, n_papers, n_ms
+
+
+def refresh_style_profile(db: Session, project_id: str, trigger: str,
+                          task_id: str | None = None) -> Dict | None:
+    """Recompute the stored style profile from the project's current corpus.
+
+    Triggers: "papers_added" | "manuscript_approved" | "manual".
+    Never raises and never wipes a good profile: a too-small corpus, an
+    insane recompute, or any internal error keeps the previous version
+    untouched (returns None). Returns the saved details dict on success.
+    """
+    if trigger == "papers_added":
+        last = _last_paper_refresh.get(project_id, 0.0)
+        if time.monotonic() - last < _PAPER_REFRESH_COOLDOWN_S:
+            log.info("Style refresh skipped (cooldown) project=%s",
+                     project_id[:8])
+            return None
+    try:
+        texts, n_papers, n_ms = _project_corpus_texts(db, project_id)
+        total_words = sum(len(t.split()) for t in texts)
+        if not texts or total_words < MIN_CORPUS_WORDS:
+            log.warning("Style refresh skipped: corpus too small "
+                        "project=%s words=%d", project_id[:8], total_words)
+            return None
+        profile = build_style_profile(texts)
+        if not _profile_is_sane(profile):
+            log.warning("Style refresh skipped: insane profile project=%s",
+                        project_id[:8])
+            return None
+        from app.agents import agent8_memory as agent8
+        details = {**profile,
+                   "trigger": trigger,
+                   "n_papers": n_papers,
+                   "n_approved_manuscripts": n_ms,
+                   "n_texts": len(texts)}
+        agent8.save_project_decision(db, project_id, "style_profile",
+                                     details, user_approved=True,
+                                     task_id=task_id)
+        try:
+            agent8.log_activity_feed(
+                db, project_id, "agent6",
+                f"Style profile updated ({trigger}): {n_papers} paper(s), "
+                f"{n_ms} approved manuscript(s), "
+                f"~{profile['avg_sentence_length_words']:.0f} words/sentence.",
+                task_id=task_id)
+        except Exception:
+            log.warning("Style activity-feed entry failed", exc_info=True)
+        if trigger == "papers_added":
+            _last_paper_refresh[project_id] = time.monotonic()
+        log.info("Style profile refreshed project=%s trigger=%s",
+                 project_id[:8], trigger)
+        return details
+    except Exception:
+        log.exception("Style refresh failed project=%s trigger=%s",
+                      project_id[:8], trigger)
+        return None
+
+
+def get_style_profile_with_history(db: Session, project_id: str) -> Dict:
+    """Current style profile + version history for a project.
+
+    Stable API shape for the Streamlit UI and the React frontend:
+    {project_id, profile, version, trigger, updated_at, n_papers,
+     n_approved_manuscripts, n_texts, history: [{version, trigger,
+     created_at, avg_sentence_length_words, passive/hedging/first-person
+     per 1000w, favored_connectors, n_papers, n_approved_manuscripts,
+     n_texts}]}. History is newest-first; version numbers count from the
+    oldest version (=1). Decisions saved before Round 5k carry no trigger
+    metadata and are reported as "manual".
+    """
+    from app.agents import agent8_memory as agent8
+    rows = agent8.list_decisions(db, project_id, "style_profile", limit=50)
+    total = len(rows)
+    history = []
+    for idx, row in enumerate(rows):
+        try:
+            details = row.details_dict
+        except Exception:
+            details = {}
+        history.append({
+            "version": total - idx,
+            "trigger": details.get("trigger", "manual"),
+            "created_at": (row.created_at.isoformat()
+                           if row.created_at else None),
+            "avg_sentence_length_words": details.get(
+                "avg_sentence_length_words"),
+            "passive_constructions_per_1000w": details.get(
+                "passive_constructions_per_1000w"),
+            "hedging_per_1000w": details.get("hedging_per_1000w"),
+            "first_person_per_1000w": details.get("first_person_per_1000w"),
+            "favored_connectors": details.get("favored_connectors") or {},
+            "n_papers": details.get("n_papers"),
+            "n_approved_manuscripts": details.get("n_approved_manuscripts"),
+            "n_texts": details.get("n_texts"),
+        })
+    latest = history[0] if history else None
+    profile = None
+    if rows:
+        try:
+            profile = dict(rows[0].details_dict)
+        except Exception:
+            profile = None
+    return {
+        "project_id": project_id,
+        "profile": profile,
+        "version": total,
+        "trigger": latest["trigger"] if latest else None,
+        "updated_at": latest["created_at"] if latest else None,
+        "n_papers": latest["n_papers"] if latest else None,
+        "n_approved_manuscripts": (latest["n_approved_manuscripts"]
+                                   if latest else None),
+        "n_texts": latest["n_texts"] if latest else None,
+        "history": history,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +902,18 @@ def draft_manuscript(db: Session, project_id: str,
         })
     materials["evidence"] = ev_dicts
 
+    if style_profile is None:
+        # Tone learning (Round 5k): drafting always uses the LATEST saved
+        # profile for the project, even when the caller passes none
+        # (e.g. the standalone draft form with a stale/empty session).
+        try:
+            from app.agents import agent8_memory as agent8
+            saved = agent8.get_latest_decision(db, project_id,
+                                               "style_profile")
+            if saved:
+                style_profile = saved["details"]
+        except Exception:
+            log.warning("Could not load saved style profile", exc_info=True)
     hint = _style_hint(style_profile)
     built: Dict[str, str] = {}
     provenance: Dict[str, str] = {}
@@ -798,4 +1034,10 @@ def review_manuscript(db: Session, manuscript_id: str, approved: bool,
     ms.researcher_note = note
     db.commit()
     db.refresh(ms)
+    if approved:
+        # Tone learning (Round 5k): approved text is the strongest tone
+        # signal — fold the manuscript into the project's style profile
+        # so the agent keeps learning the client's voice over time.
+        refresh_style_profile(db, ms.project_id, "manuscript_approved",
+                              task_id=ms.task_id)
     return ms

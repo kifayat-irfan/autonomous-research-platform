@@ -581,6 +581,16 @@ with tab2:
                     st.session_state["_mpb_just_added"] = True
                     st.session_state.pop("_mpb_cache", None)
                     st.success(f"Added {ok}/{total} papers.")
+                    if ok and bank_pid:
+                        # Round 5k: one trailing rebuild lands the whole
+                        # batch in the tone profile (per-paper refreshes
+                        # are cooldown-guarded in the backend).
+                        rb = api_post(
+                            f"/writing/style-profile/{bank_pid}/rebuild")
+                        if rb:
+                            st.caption(
+                                f"Style profile updated to "
+                                f"v{rb.get('version')} from the new papers.")
                     st.rerun()
     bank_papers = api_get("/discovery/papers",
                           params={"project_id": bank_pid} if bank_pid else {}) or []
@@ -1401,9 +1411,55 @@ with tab9:
                 if psel:
                     api_post(f"/memory/projects/{proj_opts[psel]}/decisions",
                              json={"decision_type": "style_profile",
-                                   "details": prof, "user_approved": True})
+                                   "details": {**prof, "trigger": "manual",
+                                               "n_texts": len(texts)},
+                                   "user_approved": True})
                     st.success("Style profile saved to this project — it will "
                                "be used for every manuscript drafted here.")
+        # Round 5k: automatic tone learning — show the current profile
+        # (learned from papers + approved manuscripts) and its history.
+        if psel:
+            sp = api_get(f"/writing/style-profile/{proj_opts[psel]}") or {}
+            prof_now = sp.get("profile")
+            if prof_now:
+                st.markdown(
+                    f"**Current profile (v{sp.get('version')})** — updated "
+                    f"{sp.get('updated_at') or '?'} · trigger "
+                    f"`{sp.get('trigger')}` · learned from "
+                    f"{sp.get('n_papers') or 0} paper(s), "
+                    f"{sp.get('n_approved_manuscripts') or 0} approved "
+                    f"manuscript(s)")
+                st.json({k: prof_now.get(k) for k in (
+                    "avg_sentence_length_words",
+                    "passive_constructions_per_1000w",
+                    "hedging_per_1000w", "first_person_per_1000w",
+                    "favored_connectors") if k in prof_now})
+                if sp.get("history"):
+                    with st.expander(
+                            f"Version history ({len(sp['history'])} versions)"):
+                        import pandas as pd
+                        st.dataframe(pd.DataFrame([{
+                            "v": h["version"], "trigger": h["trigger"],
+                            "updated": (h["created_at"] or "")[:19],
+                            "words/sent": h["avg_sentence_length_words"],
+                            "passive/1000":
+                                h["passive_constructions_per_1000w"],
+                            "hedging/1000": h["hedging_per_1000w"],
+                            "1st pers/1000": h["first_person_per_1000w"],
+                            "papers": h["n_papers"],
+                            "approved mss": h["n_approved_manuscripts"],
+                        } for h in sp["history"]]), use_container_width=True)
+            else:
+                st.info("No style profile yet for this project — add papers "
+                        "to the bank or approve a manuscript and the agent "
+                        "will learn the tone automatically.")
+            if st.button("🔄 Rebuild style profile from project papers",
+                         key="wr_style_rebuild"):
+                res = api_post(
+                    f"/writing/style-profile/{proj_opts[psel]}/rebuild")
+                if res:
+                    st.success(f"Rebuilt — now v{res.get('version')}.")
+                    st.rerun()
     style_prof = st.session_state.get("style_profile")
     if not style_prof and psel:
         saved = api_get(f"/memory/projects/{proj_opts[psel]}/decisions/latest",

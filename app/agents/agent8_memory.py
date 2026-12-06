@@ -111,6 +111,21 @@ def get_latest_decision(db: Session, project_id: str,
             "details": details, "created_at": row.created_at}
 
 
+def list_decisions(db: Session, project_id: str, decision_type: str,
+                   limit: int = 50) -> list[ProjectDecision]:
+    """All decisions of a type for a project, newest first.
+
+    Used for version history — e.g. every saved style profile version
+    (Round 5k tone learning): each save is a version, newest wins.
+    """
+    return list(db.scalars(
+        select(ProjectDecision)
+        .where(ProjectDecision.project_id == project_id,
+               ProjectDecision.decision_type == decision_type)
+        .order_by(ProjectDecision.created_at.desc())
+        .limit(limit)).all())
+
+
 # ---------------------------------------------------------------------------
 # 2. Workspace state
 # ---------------------------------------------------------------------------

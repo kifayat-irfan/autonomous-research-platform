@@ -25,6 +25,40 @@ def style_profile(payload: StyleProfileRequest):
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.get("/style-profile/{project_id}", response_model=dict)
+def get_style_profile(project_id: str, db: Session = Depends(get_db)):
+    """Current style profile + version history for a project.
+
+    Stable shape for the Streamlit UI and the React frontend:
+    {project_id, profile, version, trigger, updated_at, n_papers,
+    n_approved_manuscripts, n_texts, history: [{version, trigger,
+    created_at, avg_sentence_length_words, passive/hedging/first-person
+    per 1000w, favored_connectors, n_papers, n_approved_manuscripts,
+    n_texts}]}. `profile` is null until the agent has learned a tone.
+    """
+    return agent6.get_style_profile_with_history(db, project_id)
+
+
+@router.post("/style-profile/{project_id}/rebuild", response_model=dict)
+def rebuild_style_profile(project_id: str, db: Session = Depends(get_db)):
+    """Recompute the style profile from the project's papers + approved
+    manuscripts (Round 5k tone learning).
+
+    One-time rebuild for existing projects, and the manual trigger after a
+    bulk paper upload. Returns the current profile + history.
+    """
+    from app.agents import agent8_memory as agent8
+    if agent8.get_project(db, project_id) is None:
+        raise HTTPException(status_code=404, detail="Unknown project_id")
+    details = agent6.refresh_style_profile(db, project_id, "manual")
+    if details is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Not enough text in this project to build a style "
+                   "profile yet — add papers or approve a manuscript first.")
+    return agent6.get_style_profile_with_history(db, project_id)
+
+
 @router.post("/manuscripts", response_model=ManuscriptOut)
 def draft_manuscript(payload: ManuscriptCreateRequest,
                      db: Session = Depends(get_db)):

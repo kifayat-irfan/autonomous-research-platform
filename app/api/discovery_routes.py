@@ -5,6 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from app.agents import agent6_writing as agent6
 from app.agents.agent1_discovery import (
     check_open_access_and_download,
     run_discovery,
@@ -155,6 +156,11 @@ def add_paper_manual(
     _store_pdf_file(paper.id, file)
     paper.pdf_path = str(Path(PDF_DIR) / f"{paper.id}.pdf")
     paper_service.set_status(db, paper, "pdf_acquired")
+    # Tone learning (Round 5k): the new paper joins the style corpus.
+    # The refresh itself never raises and is cooldown-guarded, so a bulk
+    # upload pays for at most one recompute per burst (the UI also calls
+    # the rebuild endpoint once at the end of a batch).
+    agent6.refresh_style_profile(db, project_id, "papers_added")
     return PaperOut.model_validate(paper)
 
 
