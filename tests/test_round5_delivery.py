@@ -401,9 +401,214 @@ def test_assistant_endpoint_wiring(monkeypatch):
     from app.api.assistant_routes import assistant_chat, AssistantChatRequest
     from app import assistant_kb
     monkeypatch.setattr(assistant_kb, "answer",
-                        lambda q, screenshot_attached=False, top_n=4: {
+                        lambda q, screenshot_attached=False,
+                        screenshot_text=None, top_n=4: {
                             "answer": "stub", "provenance": "template",
                             "sources": [], "llm_note": None})
     out = assistant_chat(AssistantChatRequest(
         question="how do I start?", screenshot_attached=True))
     assert out["answer"] == "stub"
+
+
+def test_assistant_endpoint_passes_ocr_text(monkeypatch):
+    """The endpoint forwards OCR text to the answer function."""
+    from app.api.assistant_routes import assistant_chat, AssistantChatRequest
+    from app import assistant_kb
+    seen = {}
+
+    def fake_answer(q, screenshot_attached=False, screenshot_text=None,
+                    top_n=4):
+        seen.update(question=q, screenshot_text=screenshot_text)
+        return {"answer": "stub", "provenance": "template",
+                "sources": [], "llm_note": None}
+
+    monkeypatch.setattr(assistant_kb, "answer", fake_answer)
+    assistant_chat(AssistantChatRequest(
+        question="what is wrong?", screenshot_attached=True,
+        screenshot_text="Backend unreachable"))
+    assert seen["screenshot_text"] == "Backend unreachable"
+
+
+# ---------------------------------------------------------------------------
+# 7. Screenshot OCR chain (alternative to SenseNova vision)
+# ---------------------------------------------------------------------------
+
+def _sample_screenshot_png(lines, size=(1100, 320)):
+    """Render text lines into a PNG (bytes) like a screenshot snippet."""
+    pytest.importorskip("PIL")
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=34)
+    except TypeError:
+        font = ImageFont.load_default()
+    y = 30
+    for line in lines:
+        draw.text((30, y), line, fill="black", font=font)
+        y += 55
+    import io
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_ocr_reads_sample_screenshot():
+    """Real OCR on a generated screenshot: the words must come back."""
+    import shutil
+    if shutil.which("tesseract") is None:
+        pytest.skip("tesseract binary not installed here")
+    from app.screenshot_ocr import read_screenshot_text
+    png = _sample_screenshot_png([
+        "Backend unreachable",
+        "start it with: uvicorn app.main:app",
+    ])
+    text, note = read_screenshot_text(png)
+    assert note is None, note
+    assert "Backend" in text and "unreachable" in text
+    assert "uvicorn" in text
+
+
+def test_ocr_blank_image_returns_no_text_note():
+    import shutil
+    if shutil.which("tesseract") is None:
+        pytest.skip("tesseract binary not installed here")
+    from app.screenshot_ocr import read_screenshot_text
+    pytest.importorskip("PIL")
+    from PIL import Image
+    import io
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 400), "white").save(buf, format="PNG")
+    text, note = read_screenshot_text(buf.getvalue())
+    assert text is None
+    assert "No text found" in note
+
+
+def test_ocr_success_path_with_fake_engine(monkeypatch):
+    """Full success path with a fake OCR engine (this Linux VM has no
+    tesseract binary): cleaning, truncation, note=None."""
+    pytest.importorskip("pytesseract")
+    import pytesseract
+    from app import screenshot_ocr
+    monkeypatch.setattr(screenshot_ocr, "_find_tesseract",
+                        lambda: "/usr/bin/tesseract")
+    monkeypatch.setattr(pytesseract, "image_to_string",
+                        lambda *a, **k: "  Backend   unreachable\n"
+                                        "start it with uvicorn  ")
+    png = _sample_screenshot_png(["Backend unreachable"])
+    text, note = screenshot_ocr.read_screenshot_text(png)
+    assert note is None
+    assert text == "Backend unreachable start it with uvicorn"
+
+
+def test_ocr_missing_binary_returns_install_hint(monkeypatch):
+    """No binary on PATH or in the install folders -> install hint, no crash."""
+    from app import screenshot_ocr
+    monkeypatch.setattr(screenshot_ocr, "_find_tesseract", lambda: None)
+    png = _sample_screenshot_png(["Backend unreachable"])
+    text, note = screenshot_ocr.read_screenshot_text(png)
+    assert text is None
+    assert "winget install UB-Mannheim.TesseractOCR" in note
+
+
+def test_ocr_tesseract_error_returns_install_hint(monkeypatch):
+    """Binary found but the engine itself reports missing -> same hint."""
+    pytest.importorskip("pytesseract")
+    import pytesseract
+    from app import screenshot_ocr
+    monkeypatch.setattr(screenshot_ocr, "_find_tesseract",
+                        lambda: "/usr/bin/tesseract")
+    monkeypatch.setattr(
+        pytesseract, "image_to_string",
+        lambda *a, **k: (_ for _ in ()).throw(
+            pytesseract.pytesseract.TesseractNotFoundError()))
+    png = _sample_screenshot_png(["Backend unreachable"])
+    text, note = screenshot_ocr.read_screenshot_text(png)
+    assert text is None
+    assert "winget install UB-Mannheim.TesseractOCR" in note
+
+
+def test_find_tesseract_prefers_path(monkeypatch):
+    import shutil
+    from app import screenshot_ocr
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tesseract")
+    assert screenshot_ocr._find_tesseract() == "/usr/bin/tesseract"
+
+
+def test_find_tesseract_windows_install_folder(monkeypatch):
+    """Installer ran without 'Add to PATH': standard folder is found."""
+    import os
+    import shutil
+    from app import screenshot_ocr
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.setattr(os.path, "exists",
+                        lambda p: p == r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+    assert (screenshot_ocr._find_tesseract()
+            == r"C:\Program Files\Tesseract-OCR\tesseract.exe")
+
+
+def test_ocr_missing_library_message(monkeypatch):
+    """pytesseract/Pillow not installed -> pip hint, never a crash."""
+    import builtins
+    from app import screenshot_ocr
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name in ("pytesseract", "PIL"):
+            raise ImportError(f"No module named {name!r}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    text, note = screenshot_ocr.read_screenshot_text(b"not-an-image")
+    assert text is None
+    assert "pip install pytesseract Pillow" in note
+
+
+def test_assistant_uses_ocr_text_in_prompt(monkeypatch):
+    """OCR text is passed to the LLM alongside RAG context."""
+    from app import assistant_kb
+    monkeypatch.setenv("LLM_API_KEY", "sk-test-key")
+    seen = {}
+
+    def fake_complete(prompt, system=None, max_tokens=None, temperature=0.4):
+        seen["prompt"] = prompt
+        return "Restart the backend with uvicorn."
+
+    monkeypatch.setattr("app.core.llm.complete", fake_complete)
+    out = assistant_kb.answer("what is wrong?", screenshot_attached=True,
+                              screenshot_text="Backend unreachable")
+    assert out["provenance"] == "llm"
+    assert "Backend unreachable" in seen["prompt"]
+    assert "TEXT READ FROM THE USER'S SCREENSHOT" in seen["prompt"]
+
+
+def test_assistant_ocr_note_is_honest(monkeypatch):
+    """With OCR text the answer says words-only, not 'can't read'."""
+    from app import assistant_kb
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    out = assistant_kb.answer("what is wrong?", screenshot_attached=True,
+                              screenshot_text="Backend unreachable")
+    assert "local OCR" in out["answer"]
+    assert "not the layout" in out["answer"]
+    assert "can't read screenshots" not in out["answer"]
+
+
+def test_assistant_no_ocr_text_still_asks_for_text(monkeypatch):
+    """Screenshot attached but OCR read nothing -> ask for pasted text."""
+    from app import assistant_kb
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    out = assistant_kb.answer("what is wrong here?", screenshot_attached=True)
+    assert "can't read screenshots" in out["answer"]
+    assert "paste the error" in out["answer"]
+
+
+def test_assistant_retrieval_uses_ocr_text(monkeypatch):
+    """Error words from the screenshot steer retrieval to troubleshooting."""
+    from app import assistant_kb
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    out = assistant_kb.answer("what is wrong?", screenshot_attached=True,
+                              screenshot_text="Backend unreachable start it "
+                                              "with uvicorn")
+    assert any("uvicorn" in s.lower() or "backend unreachable" in s.lower()
+               for s in out["sources"]) or "uvicorn" in out["answer"].lower()

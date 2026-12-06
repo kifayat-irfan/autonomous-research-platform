@@ -22,6 +22,12 @@ chromadb>=0.5.0                  # persistent vector store for passages
 # --- Frontend ---
 streamlit>=1.32.0
 
+# --- Assistant: screenshot OCR (local, text-only model has no vision) ---
+# pytesseract is a thin wrapper: the Tesseract BINARY is installed
+# separately (Windows: winget install UB-Mannheim.TesseractOCR).
+pytesseract>=0.3.13
+Pillow>=10.0.0                   # image handling for OCR (also a Streamlit dep)
+
 # --- Phase 3: analysis + writing ---
 pandas>=2.0.0                    # Agent 5 dataset handling
 numpy>=1.26.0                    # Agent 5/10 statistics

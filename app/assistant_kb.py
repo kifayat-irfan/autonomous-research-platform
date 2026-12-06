@@ -44,6 +44,13 @@ VISION_NOTE = (
     "the exact step."
 )
 
+OCR_NOTE = (
+    "I read the text from your screenshot with local OCR on this PC "
+    "(the image never left the machine). I can see the WORDS, not the "
+    "layout, colours or pictures — OCR can misread characters, so check "
+    "the extracted text shown under the upload."
+)
+
 # Hand-written FAQ: the questions people actually ask in a live demo.
 _FAQ = [
     ("How to start the platform (Windows)",
@@ -117,6 +124,16 @@ _FAQ = [
      "Analysis & Prevention, Journal of Safety Research, Travel Behaviour and "
      "Society). Scores only — the system never submits. APCs and requirements are "
      "date-stamped; always verify on the official journal page before submitting."),
+    ("How the assistant reads screenshots (OCR)",
+     "Upload a screenshot in the assistant (top-right 'Ask the assistant'). "
+     "The text is read on your own PC with Tesseract OCR — no image leaves "
+     "your machine — and the text is used together with your question to "
+     "answer. It reads WORDS, not layout, colours or pictures, so check the "
+     "extracted text shown under the upload. Needs Tesseract on the PC — "
+     "if it isn't installed yet: winget install UB-Mannheim.TesseractOCR "
+     "(or the installer at https://github.com/UB-Mannheim/tesseract/wiki), "
+     "then restart Streamlit. Without it the assistant asks you to paste "
+     "the visible text instead. Python packages: pip install pytesseract Pillow."),
     ("How to fix a weak protocol (regenerate)",
      "On the protocol card in the Protocols tab, open 'Regenerate protocol', "
      "leave Constructs blank to re-extract them from the evidence (or type your "
@@ -257,11 +274,11 @@ def get_kb() -> KnowledgeBase:
 
 
 def _template_answer(question: str, hits: list, llm_note: str,
-                     screenshot_attached: bool) -> str:
+                     screenshot_note: str = "") -> str:
     """Honest fallback answer built from retrieved chunks (no LLM)."""
     lines = []
-    if screenshot_attached:
-        lines.append(VISION_NOTE)
+    if screenshot_note:
+        lines.append(screenshot_note)
         lines.append("")
     if hits:
         top = hits[0]
@@ -287,16 +304,31 @@ def _template_answer(question: str, hits: list, llm_note: str,
 
 
 def answer(question: str, screenshot_attached: bool = False,
+           screenshot_text: str | None = None,
            top_n: int = 4) -> dict:
     """Answer a platform question. Returns answer/provenance/sources.
 
     Provenance is 'llm' when the model answered, 'template' when the LLM
     was off/unreachable (the answer then says so).
+
+    screenshot_text is the text read from the user's screenshot by local
+    OCR (see app/screenshot_ocr.py). It is used for retrieval AND passed
+    to the LLM, so the answer is grounded in what the screenshot actually
+    says. When a screenshot was attached but no text could be read, the
+    answer says plainly that the image itself cannot be seen.
     """
     from app.core import llm as llm_client
 
     q = (question or "").strip()
-    hits = get_kb().retrieve(q, top_n=top_n) if q else []
+    ocr = (screenshot_text or "").strip()
+    if screenshot_attached and ocr:
+        screenshot_note = OCR_NOTE
+    elif screenshot_attached:
+        screenshot_note = VISION_NOTE
+    else:
+        screenshot_note = ""
+    retrieval_query = f"{q} {ocr}" if ocr else q
+    hits = get_kb().retrieve(retrieval_query, top_n=top_n) if q else []
     sources = [f"{h['source']} — {h['heading']}" for h in hits]
 
     if not llm_client.is_configured():
@@ -305,7 +337,7 @@ def answer(question: str, screenshot_attached: bool = False,
                 q, hits,
                 "Template answer: the LLM is off (no API key configured) — "
                 "the sidebar 'LLM settings' can turn it on.",
-                screenshot_attached),
+                screenshot_note),
             "provenance": "template",
             "sources": sources,
             "llm_note": "LLM off — no API key configured.",
@@ -313,12 +345,19 @@ def answer(question: str, screenshot_attached: bool = False,
 
     context = "\n\n".join(
         f"[{h['source']} — {h['heading']}]\n{h['text']}" for h in hits)
+    ocr_section = ""
+    if ocr:
+        ocr_section = (
+            "\n\nTEXT READ FROM THE USER'S SCREENSHOT (local OCR — may "
+            f"contain misread characters):\n{ocr[:2000]}")
     prompt = (
         "You are the help assistant for the Autonomous Research Platform. "
-        "Answer the user's question using ONLY the documentation below. "
+        "Answer the user's question using ONLY the documentation below and, "
+        "when present, the text read from their screenshot. "
         "Be concrete: name the exact buttons, tabs and commands. If the "
         "docs don't cover it, say so plainly instead of inventing.\n\n"
-        f"DOCUMENTATION:\n{context or '(no relevant docs found)'}\n\n"
+        f"DOCUMENTATION:\n{context or '(no relevant docs found)'}"
+        f"{ocr_section}\n\n"
         f"QUESTION: {q}\n\n"
         "ANSWER (short, step-by-step when it is a how-to):"
     )
@@ -336,15 +375,15 @@ def answer(question: str, screenshot_attached: bool = False,
                 q, hits,
                 "Template answer: the LLM did not respond "
                 f"({exc}); the docs above still apply.",
-                screenshot_attached),
+                screenshot_note),
             "provenance": "template",
             "sources": sources,
             "llm_note": f"LLM call failed: {exc}",
         }
 
     lines = []
-    if screenshot_attached:
-        lines.append(VISION_NOTE)
+    if screenshot_note:
+        lines.append(screenshot_note)
         lines.append("")
     lines.append(text.strip())
     return {"answer": "\n".join(lines), "provenance": "llm",

@@ -123,11 +123,25 @@ Top-right "💬 Ask the assistant" popover in the Streamlit UI + `POST
 IMPROVEMENTS.md, implementation plan, agent docstrings) plus a hand-written
 demo FAQ; stdlib TF-IDF-style scoring, no new dependency. Answers via the
 existing LLM client with retrieved context; LLM off/unreachable → template
-answer built from the retrieved chunks, labelled honestly. Screenshot
-upload is accepted but never claimed to be read — the model is text-only
-(sensenova-6.8-flash-lite), so the image stays in the browser and the
-answer works from the typed description.
+answer built from the retrieved chunks, labelled honestly.
 **Tests:** 9 in `tests/test_round5_delivery.py` (+ live smoke test of the
 endpoint: template answer with FAQ sources, empty question → 400).
+
+### 7. Screenshot OCR fallback (Round 5e, 2026-12-06)
+The chat model is text-only, so screenshots are read with **local Tesseract
+OCR** instead of vision: `app/screenshot_ocr.py` extracts the text on the
+user's own PC (the image never leaves the machine), the UI shows the
+extracted text for checking, and only the text is sent to `POST
+/assistant/chat` (`screenshot_text`), where it steers retrieval AND is
+passed to the LLM. Fallback chain: OCR text → (OCR unavailable) the answer
+says plainly the image can't be seen and asks for the visible text pasted
+in. The binary is located via `shutil.which("tesseract")`, falling back to
+the standard Windows install folders (`C:\Program Files\Tesseract-OCR\…`)
+when the installer didn't add it to PATH; every failure returns a
+human-readable note instead of crashing. Tesseract is already installed on
+the user's Windows PC (Unified News API project), so no install is needed
+there. **Tests:** mocked-engine success path, missing-binary + missing-
+library + blank-image cases, retrieval/prompt wiring (real-binary tests
+are skip-guarded and run where Tesseract exists).
 
 **Tests:** 71 passing (47 before Round 5 + 24 new).

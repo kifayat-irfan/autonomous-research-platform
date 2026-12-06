@@ -220,22 +220,32 @@ st.markdown(
 with st.popover("💬 Ask the assistant"):
     st.caption("Ask about this platform — how to run it, what each agent "
                "does, the pipeline steps, troubleshooting. Answers come from "
-               "the platform's own docs. Screenshots can't be read "
-               "(text-only model) — describe the error in words and I'll "
-               "point to the step.")
-    _shot = st.file_uploader("Screenshot (optional — for your own reference)",
-                             type=["png", "jpg", "jpeg"], key="asst_shot")
+               "the platform's own docs. A screenshot's TEXT is read on your "
+               "PC (local OCR) — the model can't see layout, colours or "
+               "pictures, so check the extracted text below.")
+    _shot = st.file_uploader("Screenshot (optional)", type=["png", "jpg", "jpeg"],
+                             key="asst_shot")
+    _shot_text, _shot_note = None, None
     if _shot is not None:
         st.image(_shot, caption="Your screenshot (kept in the browser — "
-                                "the model is text-only, so it is never sent "
-                                "or analysed).", width=280)
+                                "only the extracted text is sent, never the "
+                                "image).", width=280)
+        with st.spinner("Reading text from the screenshot…"):
+            from app.screenshot_ocr import read_screenshot_text
+            _shot_text, _shot_note = read_screenshot_text(_shot.getvalue())
+        if _shot_text:
+            with st.expander("📝 Text read from your screenshot (check it)"):
+                st.code(_shot_text)
+        elif _shot_note:
+            st.info(_shot_note)
     _q = st.text_input("Your question", key="asst_q",
                        placeholder="e.g. How do I run the analysis?")
     if st.button("Ask", key="asst_ask") and _q.strip():
         with st.spinner("Checking the docs…"):
             _ans = api_post("/assistant/chat",
                             json={"question": _q.strip(),
-                                  "screenshot_attached": _shot is not None})
+                                  "screenshot_attached": _shot is not None,
+                                  "screenshot_text": _shot_text})
         if _ans:
             _hist = st.session_state.setdefault("assistant_history", [])
             _hist.insert(0, {"q": _q.strip(), "a": _ans["answer"],
