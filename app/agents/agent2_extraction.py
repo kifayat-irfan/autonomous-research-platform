@@ -250,6 +250,26 @@ def extract_structured_evidence(paper_id: str, query: str,
     """
     top_k = top_k or settings.extraction_top_k
 
+    if source_doi_or_url is None and db is not None:
+        # Root fix for the 'source-unknown' placeholder (live defect
+        # 2026-12-06: evidence appendix listed it for every section):
+        # the paper row itself carries the real link (source_link, or a
+        # DOI URL derived from its DOI). Only when the paper has neither
+        # does the honest placeholder survive in storage — and Agent 6
+        # never renders it (it resolves through the paper row instead).
+        try:
+            from app.models.schemas import Paper as _Paper
+            _paper = db.get(_Paper, paper_id)
+            if _paper is not None:
+                if _paper.source_link:
+                    source_doi_or_url = _paper.source_link
+                elif _paper.doi:
+                    _doi = str(_paper.doi).strip()
+                    source_doi_or_url = (_doi if _doi.startswith("http")
+                                         else f"https://doi.org/{_doi}")
+        except Exception:
+            pass
+
     targeted = {
         "objective": f"research objective aim purpose of the study {query}",
         "methodology": ("methodology methods participants sample population "

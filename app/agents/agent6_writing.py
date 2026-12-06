@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from typing import Dict, List
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import DATA_DIR
@@ -104,12 +104,156 @@ def _style_hint(profile: Dict | None) -> str:
 # 2. Manuscript drafting (evidence-grounded only)
 # ---------------------------------------------------------------------------
 
+def _fmt_p(p) -> str:
+    """Render a p-value honestly: never the literal 'p = 0'.
+
+    A p-value is never exactly zero — it is just smaller than the reported
+    precision. Values below 0.001 render as 'p < 0.001' (live defect
+    2026-12-06: the manuscript printed 'p = 0' for trust).
+    """
+    if p is None:
+        return "p = n/a"
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return "p = n/a"
+    if p < 0.001:
+        return "p < 0.001"
+    return f"p = {p:.3g}"
+
+
+def _short_authors(author_list: List[str]) -> str:
+    """'Pervez et al.' / 'Pervez & Lee' / 'Pervez' from a full author list."""
+    names = [a for a in (author_list or []) if a and str(a).strip()]
+    if not names:
+        return ""
+    surnames = [str(n).split(",")[0].strip().split()[-1] for n in names]
+    if len(surnames) == 1:
+        return surnames[0]
+    if len(surnames) == 2:
+        return f"{surnames[0]} & {surnames[1]}"
+    return f"{surnames[0]} et al."
+
+
+def _is_placeholder_link(link: str | None) -> bool:
+    """True for Agent 2's honest-but-unrenderable 'source-unknown' pointer."""
+    return not link or str(link).startswith("source-unknown")
+
+
+def _resolve_source_link(evidence_row, paper) -> str:
+    """The link to render for one evidence item.
+
+    Never returns the 'source-unknown#page=N' placeholder (live defect
+    2026-12-06: the evidence appendix listed it for every section).
+    Resolution order: the evidence row's own real URL, the paper's
+    source_link, a DOI URL derived from the paper's DOI, else "" (no link
+    — the citation still renders with title + authors + page).
+    """
+    own = getattr(evidence_row, "source_url", None)
+    if own and not _is_placeholder_link(own):
+        return own
+    if paper is not None:
+        if paper.source_link and not _is_placeholder_link(paper.source_link):
+            return paper.source_link
+        if paper.doi:
+            doi = str(paper.doi).strip()
+            if doi:
+                return (doi if doi.startswith("http")
+                        else f"https://doi.org/{doi}")
+    return ""
+
+
+_CITATION_ONLY_RE = re.compile(
+    r"^(?P<names>[^()]{1,120}?)\((?P<year>19\d{2}|20\d{2})\)\s*\.?\s*$")
+
+_SURNAME_RE = re.compile(r"[A-Z][a-z'’\-]*\.?")
+_INITIALS_RE = re.compile(r"(?:[A-Z]\.)+(?:-[A-Z]\.)?")
+
+
+def _looks_like_citation(text: str) -> bool:
+    """True when a claim is only a bare author-year citation, no finding.
+
+    Live defect 2026-12-06: a Results evidence bullet was exactly
+    'Chiu, Y.-C., & Tzeng, G.-H. (1999).' — a reference, not a claim.
+    Such rows must never render as evidence. The check is structural:
+    the text must end with a bare (year) and everything before it must
+    be surnames, initials, 'et al.' or '&' — a real claim ('Perceived
+    risk was higher in 2020 than in 2019 (Smith, 2021).') has lowercase
+    sentence words before the year and is kept.
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    m = _CITATION_ONLY_RE.match(t)
+    if not m:
+        return False
+    names = m.group("names").strip()
+    if "," not in names and "et al" not in names.lower():
+        return False
+    words = [w.strip(",").strip() for w in names.replace("&", " ").split()]
+    words = [w for w in words if w]
+    if not words or len(words) > 12:
+        return False
+    for w in words:
+        if w.lower() in ("et", "al", "al."):
+            continue
+        if _SURNAME_RE.fullmatch(w) or _INITIALS_RE.fullmatch(w):
+            continue
+        return False
+    return True
+
+
+def _ensure_complete(text: str) -> str | None:
+    """Guard: a generated section must end with a complete sentence.
+
+    Live defect 2026-12-06: Introduction/Methods/Discussion all ended
+    mid-sentence ('...as a function of', '...where', '...to explain the')
+    because the LLM output was cut (provider-side) and stored verbatim.
+    Returns the text unchanged when it ends with terminal punctuation;
+    otherwise cuts back to the last complete sentence; returns None when
+    too little complete text survives (caller falls back to the template).
+    """
+    t = (text or "").strip()
+    if not t:
+        return None
+    if t[-1] in ".!?…\"'”’)]}":
+        return t
+    parts = re.split(r"(?<=[.!?…])\s+", t)
+    if len(parts) > 1:
+        kept = " ".join(parts[:-1]).strip()
+        if len(kept) >= 60:
+            return kept
+    return None
+
+
 def _cite(ev: Dict) -> str:
-    title = (ev.get("title") or "source")[:70]
-    link = ev.get("source_link") or ""
+    """Full paper title + short authors + page — never truncated mid-word.
+
+    Live defect 2026-12-06: titles were cut at 70 chars ('An extended
+    go…') and the link was the 'source-unknown' placeholder. The link is
+    rendered only when it is a real URL.
+    """
+    title = (ev.get("title") or "Untitled source").strip()
+    authors = (ev.get("authors") or "").strip()
+    label = f"{title} — {authors}" if authors else title
     page = ev.get("page_number")
-    suffix = f", p. {page}" if page else ""
-    return f"[{title}{suffix}]({link})" if link else f"[{title}{suffix}]"
+    if page:
+        label = f"{label}, p. {page}"
+    link = ev.get("source_link") or ""
+    if link and not _is_placeholder_link(link):
+        return f"[{label}]({link})"
+    return f"[{label}]"
+
+
+def _citation_label(ev: Dict) -> str:
+    """Human-readable citation for the appendix (no raw URLs)."""
+    title = (ev.get("title") or "Untitled source").strip()
+    authors = (ev.get("authors") or "").strip()
+    label = f"{title} — {authors}" if authors else title
+    page = ev.get("page_number")
+    if page:
+        label = f"{label}, p. {page}"
+    return label
 
 
 def _gather_materials(db: Session, project_id: str,
@@ -124,13 +268,19 @@ def _gather_materials(db: Session, project_id: str,
     evidence = db.scalars(
         select(Evidence).where(Evidence.project_id == project_id)
         .order_by(Evidence.created_at.desc()).limit(20)).all()
+    # The abstract reports the PROJECT total, not the 20-row render fetch:
+    # live defect 2026-12-06 said '20 extracted evidence items' while the
+    # audit counted 44 — 20 was just this query's LIMIT.
+    n_evidence_total = db.scalar(
+        select(func.count()).select_from(Evidence).where(
+            Evidence.project_id == project_id)) or 0
     return {"protocol": protocol, "gap": gap, "analyses": analyses,
-            "evidence": evidence}
+            "evidence": evidence, "n_evidence_total": n_evidence_total}
 
 
 def _sec_abstract(m: Dict, style_hint: str) -> str:
     gap = m["gap"].gap_statement if m["gap"] else "the research gap"
-    n_ev = len(m["evidence"])
+    n_ev = m.get("n_evidence_total", len(m["evidence"]))
     n_an = len(m["analyses"])
     return (
         f"**Background.** {gap} "
@@ -173,13 +323,84 @@ def _sec_methods(m: Dict, style_hint: str) -> str:
     ).strip()
 
 
+def _results_facts(m: Dict) -> Dict:
+    """Plain facts about the approved analysis run(s), for Discussion/briefs.
+
+    Extracts what the Discussion must actually discuss: outcome, n, R²,
+    significant vs non-significant predictors, strongest correlations,
+    descriptive means. The LLM brief used to carry only str(results)[:500],
+    which for full_suite is outcome + the descriptive table — the
+    regression never reached the model, so the Discussion honestly wrote
+    that no coefficients were reported (live defect 2026-12-06).
+    """
+    facts: Dict = {"has_analysis": False}
+    runs = m.get("analyses") or []
+    if not runs:
+        return facts
+    run = runs[0]
+    r = run.results_dict or {}
+    facts["has_analysis"] = True
+    facts["analysis_type"] = run.analysis_type
+    facts["outcome"] = r.get("outcome")
+    facts["predictors"] = list(r.get("predictors") or [])
+    reg = r.get("regression") or {}
+    if run.analysis_type == "regression":
+        reg = r
+    facts["n"] = (r.get("n") or reg.get("n")
+                  or (r.get("descriptive") or {}).get("n"))
+    facts["r_squared"] = reg.get("r_squared")
+    sig, nonsig = [], []
+    for row in reg.get("coefficients") or []:
+        entry = (row.get("term"), row.get("estimate"),
+                 row.get("se"), row.get("p"))
+        (sig if row.get("significant_05") else nonsig).append(entry)
+    facts["significant"] = [e for e in sig if e[0] != "(Intercept)"]
+    facts["intercept"] = next((e for e in sig if e[0] == "(Intercept)"), None)
+    facts["non_significant"] = [e for e in nonsig
+                                if e[0] != "(Intercept)"]
+    pairs = [(k, v) for k, v in (r.get("correlations") or {}).items()
+             if not k.startswith("_") and isinstance(v, dict)]
+    pairs.sort(key=lambda kv: abs(kv[1].get("r", 0)), reverse=True)
+    facts["top_correlations"] = [
+        (k, v.get("r"), v.get("p")) for k, v in pairs[:3]]
+    desc = (r.get("descriptive") or {}).get("table") or {}
+    facts["means"] = {k: v.get("mean") for k, v in desc.items()
+                      if isinstance(v, dict) and v.get("mean") is not None}
+    return facts
+
+
+def _results_summary(m: Dict) -> str:
+    """One compact factual block about the approved run(s) for LLM prompts."""
+    f = _results_facts(m)
+    if not f["has_analysis"]:
+        return "No approved analysis run yet."
+    bits = [f"Analysis ({f['analysis_type']}, n={f['n']})."]
+    if f.get("outcome"):
+        bits.append(f"Outcome: {f['outcome']}.")
+    if f.get("predictors"):
+        bits.append(f"Predictors: {', '.join(f['predictors'])}.")
+    if f.get("r_squared") is not None:
+        bits.append(f"OLS R² = {f['r_squared']}.")
+    for term, b, se, p in f["significant"]:
+        bits.append(f"Significant: {term} b = {b}, SE = {se}, {_fmt_p(p)}.")
+    for term, b, se, p in f["non_significant"]:
+        bits.append(f"Not significant: {term} b = {b}, {_fmt_p(p)}.")
+    for k, r, p in f["top_correlations"]:
+        bits.append(f"Correlation {k}: r = {r}, {_fmt_p(p)}.")
+    if f.get("means"):
+        means = ", ".join(f"{k} mean {round(v, 2)}"
+                          for k, v in list(f["means"].items())[:6])
+        bits.append(f"Descriptive means: {means}.")
+    return " ".join(bits)
+
+
 def _regression_lines(r: Dict) -> List[str]:
     """Render OLS coefficient rows + R² from a regression results dict."""
     parts = []
     for row in r.get("coefficients", []):
         parts.append(
             f"- {row['term']}: b = {row['estimate']}, SE = {row['se']}, "
-            f"p = {row['p']:.3g}{' *' if row.get('significant_05') else ''}")
+            f"{_fmt_p(row['p'])}{' *' if row.get('significant_05') else ''}")
     if r.get("r_squared") is not None:
         parts.append(f"R² = {r.get('r_squared')}.")
     return parts
@@ -192,7 +413,7 @@ def _correlation_lines(corr: Dict, limit: int = 5) -> List[str]:
     pairs.sort(key=lambda kv: abs(kv[1].get("r", 0)), reverse=True)
     parts = []
     for k, v in pairs[:limit]:
-        parts.append(f"- {k}: r = {v['r']}, p = {v['p']:.3g} (n={v['n']}).")
+        parts.append(f"- {k}: r = {v['r']}, {_fmt_p(v['p'])} (n={v['n']}).")
     return parts
 
 
@@ -222,15 +443,15 @@ def _sec_results(m: Dict, style_hint: str) -> str:
         elif run.analysis_type == "anova":
             parts.append(
                 f"- Groups {r.get('groups')}: means {r.get('means')}, "
-                f"F = {r.get('F')}, p = {r.get('p'):.3g}, "
+                f"F = {r.get('F')}, {_fmt_p(r.get('p'))}, "
                 f"eta² = {r.get('eta_squared')}.")
         elif run.analysis_type == "ttest":
             parts.append(
                 f"- Groups {r.get('groups')}: means {r.get('means')}, "
-                f"t = {r.get('t'):.3f}, p = {r.get('p'):.3g}, "
+                f"t = {r.get('t'):.3f}, {_fmt_p(r.get('p'))}, "
                 f"Cohen's d = {r.get('cohens_d')}.")
         elif run.analysis_type == "chi2":
-            parts.append(f"- χ² = {r.get('chi2'):.3f}, p = {r.get('p'):.3g}, "
+            parts.append(f"- χ² = {r.get('chi2'):.3f}, {_fmt_p(r.get('p'))}, "
                          f"Cramér's V = {r.get('cramers_v')}.")
         elif run.analysis_type == "correlation":
             parts.extend(_correlation_lines(r, limit=10))
@@ -239,20 +460,56 @@ def _sec_results(m: Dict, style_hint: str) -> str:
         parts.append(f"Source: analysis run `{run.id[:8]}` "
                      f"(checksum {run.dataset_checksum[:12] if run.dataset_checksum else 'n/a'}).")
     for e in m["evidence"][:5]:
-        parts.append(f"- Evidence: {e.get('claim_text', '')[:200]} {_cite(e)}")
+        claim = e.get("claim_text", "")
+        if _looks_like_citation(claim):
+            # A bare reference ('Chiu, Y.-C., & Tzeng, G.-H. (1999).') is
+            # not a finding — never render it as an evidence claim.
+            continue
+        parts.append(f"- Evidence: {claim[:200]} {_cite(e)}")
     parts.append(style_hint)
     return "\n".join(p for p in parts if p).strip()
 
 
 def _sec_discussion(m: Dict, style_hint: str) -> str:
+    """Discuss the ACTUAL approved results — never contradict them.
+
+    Live defect 2026-12-06: the Discussion claimed 'the absence of
+    reported regression coefficients ... means the mechanism remains
+    unquantified' in the same manuscript whose Results section reported
+    trust b = 0.9496, p < 0.001, R² = 0.7736. The 'unquantified' wording
+    is only honest when no approved analysis exists.
+    """
     gap = m["gap"].gap_statement if m["gap"] else "the focal gap"
+    f = _results_facts(m)
+    if not f["has_analysis"]:
+        return (
+            f"These results speak to the gap: {gap} No approved analysis "
+            f"run exists yet, so the mechanism linking the predictors to "
+            f"the outcome remains unquantified in this draft. Future work "
+            f"should test the theorized mechanism under manipulated or "
+            f"longitudinal conditions. {style_hint}"
+        ).strip()
+    sig = "; ".join(
+        f"{t} (b = {b}, {_fmt_p(p)})" for t, b, _se, p in f["significant"])
+    nonsig = ", ".join(t for t, _b, _se, _p in f["non_significant"])
+    corr = ""
+    if f["top_correlations"]:
+        k, r, p = f["top_correlations"][0]
+        corr = (f" The strongest association is {k} (r = {r}, "
+                f"{_fmt_p(p)}).")
+    r2 = (f" The model explains {f['r_squared']} of the variance "
+          f"in {f['outcome']}." if f.get("r_squared") is not None else "")
+    ns = (f" {nonsig} showed no significant association in the joint "
+          f"model." if nonsig else "")
     return (
         f"These results speak directly to the gap: {gap} "
-        f"Effect directions should be interpreted as associations unless the "
-        f"design supports causal inference (see protocol). Limitations include "
-        f"those documented in the source studies and the analysis cleaning "
-        f"report. Future work should test the theorized mechanism under "
-        f"manipulated or longitudinal conditions. {style_hint}"
+        f"The significant predictor(s): {sig}.{r2}{corr}{ns} "
+        f"Effect directions should be interpreted as associations unless "
+        f"the design supports causal inference (see protocol). "
+        f"Limitations include those documented in the source studies and "
+        f"the analysis cleaning report. Future work should test the "
+        f"theorized mechanism under manipulated or longitudinal "
+        f"conditions. {style_hint}"
     ).strip()
 
 
@@ -280,7 +537,11 @@ _SECTION_GUIDANCE = {
                 "provided. Do not interpret beyond what the numbers show. "
                 "200-300 words."),
     "discussion": ("Interpret the results against the research gap, note "
-                   "limitations, suggest future work. 200-300 words."),
+                   "limitations, suggest future work. 200-300 words. If a "
+                   "results summary is provided, discuss its EXACT numbers — "
+                   "name the significant predictors, coefficients and R² — "
+                   "and NEVER write that results are unquantified or that no "
+                   "coefficients were reported when a summary is present."),
     "conclusion": ("Concise conclusion: what was done, what was found, what "
                    "it means. 100-150 words."),
 }
@@ -309,22 +570,19 @@ def _materials_brief(m: Dict) -> str:
         except Exception:
             pass
     for run in (m.get("analyses") or [])[:3]:
-        try:
-            r = run.results_dict or {}
-            n = r.get("n")
-            if n is None and run.analysis_type == "full_suite":
-                n = ((r.get("regression") or {}).get("n")
-                     or (r.get("descriptive") or {}).get("n") or "?")
-            lines.append(
-                f"Analysis ({run.analysis_type}, n={n}): "
-                f"{str(r)[:500]}")
-        except Exception:
-            pass
+        # Compact FACTS, not str(results)[:500]: for full_suite the raw
+        # dict starts with outcome + the descriptive table, so the
+        # regression coefficients never reached the model — the Discussion
+        # then honestly wrote that no coefficients were reported.
+        lines.append(_results_summary({"analyses": [run]}))
     for e in (m.get("evidence") or [])[:8]:
         try:
+            claim = str(e.get("claim_text", ""))
+            if _looks_like_citation(claim):
+                continue
             lines.append(
-                f"Evidence: {str(e.get('claim_text', ''))[:220]} "
-                f"[{e.get('title', '')[:60]}]")
+                f"Evidence: {claim[:220]} "
+                f"[{(e.get('title') or '')} — {(e.get('authors') or '')}]")
         except Exception:
             pass
     return "\n".join(lines)[:4000]
@@ -349,7 +607,7 @@ def _llm_section(name: str, m: Dict, style_hint: str) -> str:
         prompt,
         system="You write precise academic prose grounded strictly in provided "
                "materials. You never fabricate.",
-        max_tokens=900, temperature=0.5)
+        max_tokens=1200, temperature=0.5)
 
 
 _BUILDERS = {
@@ -366,15 +624,25 @@ def _build_section(name: str, m: Dict, hint: str) -> tuple[str, str]:
     """Build one section: LLM when configured, else template.
 
     Returns (text, provenance) where provenance is 'llm' or 'template'.
+    An LLM section that ends mid-sentence (provider-side cut — observed
+    live 2026-12-06) is NOT stored verbatim: if it cannot be completed
+    by cutting back to the last full sentence, the deterministic template
+    is used instead, so no generated section ever ends mid-sentence.
     """
     from app.core import llm as _llm
     if _llm.is_configured():
         try:
-            return _llm_section(name, m, hint), "llm"
+            text = _llm_section(name, m, hint)
+            completed = _ensure_complete(text)
+            if completed is not None:
+                return completed, "llm"
+            log.warning("LLM section '%s' ended mid-sentence and could not "
+                        "be completed; using template.", name)
         except Exception as exc:
             log.warning("LLM section '%s' failed (%s); using template.", name,
                         exc)
-    return _BUILDERS[name](m, hint), "template"
+    template = _BUILDERS[name](m, hint)
+    return _ensure_complete(template) or template, "template"
 
 
 def draft_manuscript(db: Session, project_id: str,
@@ -389,15 +657,23 @@ def draft_manuscript(db: Session, project_id: str,
     if not sections:
         raise ValueError(f"No valid sections. Choose from {WRITABLE_SECTIONS}.")
     materials = _gather_materials(db, project_id, protocol_id)
-    # evidence dicts for citation rendering
+    # evidence dicts for citation rendering — with REAL paper metadata.
+    # Live defect 2026-12-06: citations rendered the 'source-unknown'
+    # placeholder and titles cut mid-word; one evidence bullet was only a
+    # bare citation. Rows that are only a citation are dropped here (the
+    # LLM brief, Results and appendix never see them), and links resolve
+    # through the paper row (source_link / DOI) instead of the placeholder.
     ev_dicts = []
     for e in materials["evidence"]:
         from app.models.schemas import Paper as _Paper
         p = db.get(_Paper, e.paper_id)
+        if _looks_like_citation(e.claim_text or ""):
+            continue
         ev_dicts.append({
             "claim_text": e.claim_text,
             "title": p.title if p else "",
-            "source_link": e.source_url or (p.source_link if p else ""),
+            "authors": _short_authors(p.author_list) if p else "",
+            "source_link": _resolve_source_link(e, p),
             "page_number": e.page_number,
         })
     materials["evidence"] = ev_dicts
@@ -414,7 +690,12 @@ def draft_manuscript(db: Session, project_id: str,
         log.info("Manuscript sections via LLM: %d/%d", n_llm, len(sections))
     evidence_map = [{
         "section": name,
-        "citations": [e["source_link"] for e in ev_dicts[:5] if e["source_link"]],
+        # 'citations' stays as real URLs: advance_to_final_audit maps them
+        # back to paper ids. 'citation_labels' is the human-readable form
+        # shown in the appendix / UI — never a 'source-unknown' pointer.
+        "citations": [e["source_link"] for e in ev_dicts[:5]
+                      if e["source_link"]],
+        "citation_labels": [_citation_label(e) for e in ev_dicts[:5]],
     } for name in sections]
 
     row = Manuscript(
@@ -489,11 +770,16 @@ def export_docx(manuscript_id: str, db: Session) -> str:
                 run.bold = True
             else:
                 doc.add_paragraph(para)
-    # Evidence appendix
+    # Evidence appendix — human-readable citations, never raw placeholder
+    # links (live defect 2026-12-06: every line read 'source-unknown#page=N').
     doc.add_heading("Evidence appendix", level=1)
     for item in ms.evidence_list:
-        doc.add_paragraph(
-            f"{item['section']}: " + "; ".join(item.get("citations", [])))
+        labels = item.get("citation_labels") or []
+        if labels:
+            doc.add_paragraph(f"{item['section']}: " + "; ".join(labels))
+        else:
+            doc.add_paragraph(
+                f"{item['section']}: " + "; ".join(item.get("citations", [])))
     path = str(MANUSCRIPT_DIR / f"{manuscript_id}.docx")
     doc.save(path)
     ms.docx_path = path

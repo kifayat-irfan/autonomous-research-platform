@@ -800,9 +800,9 @@ with tab4:
                         api_post_rerun(f"/supervisor/tasks/{t['task_id']}/retry")
                     st.caption("Tip: if one step failed on bad input, "
                                "re-attempt that step from its tab "
-                               "(Protocols / Analysis / Writing) instead — "
-                               "Retry restarts the whole pipeline from "
-                               "discovery.")
+                               "(Gaps / Protocols / Analysis / Writing) "
+                               "instead — Retry restarts the whole pipeline "
+                               "from discovery.")
                 elif t["status"] == "verified":
                     gaps = api_get("/gaps", params={"task_id": t["task_id"]}) or []
                     if not gaps:
@@ -920,7 +920,7 @@ with tab5:
         st.subheader("🔗 Advance pipeline (task-linked)")
         st.caption("Moves the active task forward. Runs here are linked to the task.")
         tasks_g = [t for t in (api_get("/supervisor/tasks") or [])
-                   if t["status"] == "needs_gap_approval"]
+                   if t["status"] in ("needs_gap_approval", "failed")]
         if tasks_g:
             topts = {f"{t['query'][:50]}… (`{t['task_id'][:8]}`)": t["task_id"]
                      for t in tasks_g}
@@ -1446,6 +1446,11 @@ with tab9:
                         st.markdown(stext)
                 with st.expander("Evidence map"):
                     for item in m["evidence_map"]:
+                        labels = item.get("citation_labels") or []
+                        if labels:
+                            st.markdown(f"**{item['section']}**: "
+                                        f"{'; '.join(labels)}")
+                            continue
                         links = ", ".join(
                             f"[source]({u})" for u in item.get("citations", []) if u)
                         st.markdown(f"**{item['section']}**: {links or '—'}")

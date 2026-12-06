@@ -264,7 +264,11 @@ class Supervisor:
         """Build Agent 4 protocols for researcher-approved gaps."""
         from app.models.schemas import DESIGN_TYPES
         task = self._get(task_id)
-        if task.status != "needs_gap_approval":
+        # "failed" is allowed (Round 5i pattern): a design failure doesn't
+        # consume the approved gaps — they are re-checked below, and
+        # _phase_design reuses protocols already drafted for a gap, so a
+        # re-attempt never creates duplicates.
+        if task.status not in ("needs_gap_approval", "failed"):
             raise ValueError(
                 f"Task {task_id} is not awaiting gap decisions "
                 f"(status={task.status!r}).")
@@ -679,10 +683,30 @@ class Supervisor:
 
     def _phase_design(self, task: Task, approved_gaps: List,
                       design_type: str) -> List[dict]:
-        """Agent 4: protocol + measurement model + ethics plan per gap."""
+        """Agent 4: protocol + measurement model + ethics plan per gap.
+
+        DEDUPE RULE (Round 5j decision, mirroring advance_to_gaps): a
+        protocol already drafted for this gap — task-linked, or standalone
+        (task_id None) — is REUSED, not re-drafted. Only protocols in
+        'pending' or 'approved' are reused: a 'rejected' one was turned
+        down by the researcher and a 'superseded' one was replaced by
+        regenerate_protocol, so either correctly yields a fresh draft.
+        A re-attempt after a failed design step therefore creates zero
+        duplicate rows; it only drafts protocols for gaps that lack one.
+        """
         project = self._ensure_project(task)
         protocols = []
         for gap in approved_gaps:
+            existing = self._existing_protocol_for_gap(task, gap.id)
+            if existing is not None:
+                protocols.append(agent4.get_protocol_dict(existing.id,
+                                                          self.db))
+                task_service.append_log(
+                    self.db, task,
+                    f"Reusing existing protocol {existing.id[:8]} for gap "
+                    f"{gap.id[:8]} (status={existing.approval_status}) — "
+                    f"no duplicate draft.")
+                continue
             dtype = gap.design_type or design_type
             proto = agent4.propose_research_protocol(
                 gap.id, dtype, self.db, task_id=task.task_id)
@@ -698,6 +722,29 @@ class Supervisor:
                 f"Protocol drafted for gap {gap.id[:8]} ({dtype}).",
                 task_id=task.task_id)
         return protocols
+
+    def _existing_protocol_for_gap(self, task: Task, gap_id: str):
+        """A reusable protocol for (task, gap), or None.
+
+        Prefers a task-linked protocol; falls back to a standalone one
+        (task_id None), which is claimed for this task. Only 'pending'
+        and 'approved' rows count as reusable.
+        """
+        from app.models.schemas import ResearchProtocol
+        candidates = [p for p in agent4.list_protocols(
+            self.db, project_id=task.project_id)
+            if p.gap_id == gap_id
+            and p.approval_status in ("pending", "approved")]
+        linked = [p for p in candidates if p.task_id == task.task_id]
+        if linked:
+            return linked[0]
+        unlinked = [p for p in candidates if p.task_id is None]
+        if unlinked:
+            proto = unlinked[0]
+            proto.task_id = task.task_id
+            self.db.commit()
+            return proto
+        return None
 
     def _pause_for_protocol_approval(self, task: Task,
                                      protocols: List[dict]) -> Task:
